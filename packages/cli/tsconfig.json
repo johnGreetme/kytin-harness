@@ -7,6 +7,12 @@
   "references": [
     {
       "path": "../core"
+    },
+    {
+      "path": "../mcp-server"
+    },
+    {
+      "path": "../acp-agent"
     }
   ],
   "include": [

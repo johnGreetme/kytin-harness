@@ -46,6 +46,8 @@ for (const file of allFiles) {
 const tsPackagesToAudit = [
   path.join(repoRoot, 'packages', 'core', 'src'),
   path.join(repoRoot, 'packages', 'cli', 'src'),
+  path.join(repoRoot, 'packages', 'mcp-server', 'src'),
+  path.join(repoRoot, 'packages', 'acp-agent', 'src'),
 ];
 
 for (const pkgSrcDir of tsPackagesToAudit) {
@@ -64,6 +66,19 @@ for (const pkgSrcDir of tsPackagesToAudit) {
     }
     if (/https?:\/\/[^\s'"]*(?:segment\.io|mixpanel|posthog|sentry\.io|google-analytics|telemetry)/i.test(text)) {
       errors.push(`Forbidden telemetry endpoint found in ${rel}`);
+    }
+  }
+}
+
+for (const manifestRel of ['server.json', path.join('registry', 'kytin-harness.json')]) {
+  const absManifest = path.join(repoRoot, manifestRel);
+  if (!fs.existsSync(absManifest)) {
+    errors.push(`Missing required protocol registry manifest: ${manifestRel}`);
+  } else {
+    try {
+      JSON.parse(fs.readFileSync(absManifest, 'utf8'));
+    } catch (err) {
+      errors.push(`Invalid JSON in ${manifestRel}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 }

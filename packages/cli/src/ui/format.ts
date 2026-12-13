@@ -65,6 +65,8 @@ export function renderCliHelp(colorEnabled: boolean): string {
     '  kytin init                    4-step plain-English setup wizard',
     '  kytin demo                    10-second offline walkthrough of "Proof before disk."',
     '  kytin ci-gate                 Headless pull-request verification & .resin gate',
+    '  kytin mcp                     Start MCP server (--transport stdio|http --port <n>)',
+    '  kytin acp                     Start ACP v1 stdio agent (Zed, JetBrains, Cursor, Neovim)',
     '',
     c.bold('WORKSPACE & GOVERNANCE'),
     '  kytin rules check|sync|export Validate, sync, or export .kytin/invariants.resin',

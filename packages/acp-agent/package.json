@@ -1,0 +1,32 @@
+{
+  "name": "@kytin/acp-agent",
+  "version": "0.1.0",
+  "description": "Kytin Harness ACP v1 Agent — Proof before disk for Zed, JetBrains, Cursor & Neovim.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.18.2"
+  },
+  "bin": {
+    "kytin-acp": "./dist/bin.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@kytin/core": "0.1.0"
+  },
+  "scripts": {
+    "build": "tsc -p ../core/tsconfig.json && tsc -p tsconfig.json",
+    "typecheck": "tsc -p ../core/tsconfig.json && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist-tests/tests/*.test.js"
+  }
+}

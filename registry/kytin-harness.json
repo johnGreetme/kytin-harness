@@ -1,0 +1,43 @@
+{
+  "id": "kytin-harness",
+  "name": "Kytin Harness",
+  "version": "0.1.0",
+  "slogan": "Proof before disk.",
+  "subheading": "Deterministic verification for AI coding agents—in any editor.",
+  "description": "Proof before disk. Deterministic verification for AI coding agents—in any editor.",
+  "license": "MIT",
+  "homepage": "https://kytinltd.com",
+  "repository": "https://github.com/johnGreetme/kytin-harness",
+  "protocolVersion": 1,
+  "distribution": {
+    "npx": {
+      "package": "@kytin/cli@0.1.0",
+      "args": ["acp"]
+    },
+    "binary": {
+      "command": "kytin",
+      "args": ["acp"]
+    }
+  },
+  "auth": {
+    "required": false,
+    "methods": [
+      {
+        "id": "kytin-terminal-init",
+        "name": "Kytin Local Setup",
+        "description": "Run local 4-step setup wizard (`kytin init`) or confirm local readiness (zero cloud account required).",
+        "type": "terminal",
+        "command": "kytin",
+        "args": ["init"]
+      }
+    ]
+  },
+  "capabilities": {
+    "modes": ["ask", "plan", "certify"],
+    "loadSession": true,
+    "closeSession": true,
+    "elicitation": true,
+    "zeroVramSleepOnClose": true,
+    "strictAirGapMode": true
+  }
+}

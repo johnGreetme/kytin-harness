@@ -4,6 +4,9 @@
  * "Proof before disk."
  */
 
+import path from 'node:path';
+import { runAcpAgentCli } from '@kytin/acp-agent';
+import { runMcpServerCli } from '@kytin/mcp-server';
 import { runChatReplCommand } from './commands/chatRepl.js';
 import { runCiGateCommand } from './commands/ciGate.js';
 import { runDemoCommand, runHooksCommand } from './commands/demoAndHooks.js';
@@ -30,6 +33,7 @@ import {
 import {
   createProcessCliIo,
   getBooleanFlag,
+  getStringFlag,
   parseCliArgv,
   type CliIo,
 } from './ui/io.js';
@@ -116,6 +120,56 @@ export async function runKytinCli(
 
       case 'ci-gate':
         return await runCiGateCommand(parsed, services, overrides);
+
+      case 'mcp': {
+        const workspaceRoot = path.resolve(
+          getStringFlag(parsed.flags, 'workspace') ?? effectiveIo.cwd,
+        );
+        const rawTransport = (getStringFlag(parsed.flags, 'transport') ?? 'stdio').toLowerCase();
+        if (rawTransport !== 'stdio' && rawTransport !== 'http') {
+          effectiveIo.stderr('Invalid --transport flag. Expected stdio | http.\n');
+          return 1;
+        }
+        const host = getStringFlag(parsed.flags, 'host') ?? '127.0.0.1';
+        const rawPort = getStringFlag(parsed.flags, 'port');
+        const port = rawPort ? Number.parseInt(rawPort, 10) : 8911;
+        await runMcpServerCli({
+          transport: rawTransport,
+          host,
+          port,
+          defaultWorkspaceRoot: workspaceRoot,
+          routingStore: services.routingStore,
+          secretVault: services.secretVault,
+          vramMonitor: services.vramMonitor,
+          engineClient: overrides.engineClient,
+          engineBaseUrl: overrides.engineBaseUrl,
+          discoveryHooks: services.discoveryHooks,
+          sidecarSupervisorOptions: overrides.sidecarSupervisorOptions,
+          onHttpListening: (url) => {
+            effectiveIo.stderr(`Kytin MCP Streamable HTTP listening on ${url}\n`);
+          },
+        });
+        return 0;
+      }
+
+      case 'acp': {
+        const workspaceRoot = path.resolve(
+          getStringFlag(parsed.flags, 'workspace') ?? effectiveIo.cwd,
+        );
+        await runAcpAgentCli({
+          defaultWorkspaceRoot: workspaceRoot,
+          routingStore: services.routingStore,
+          secretVault: services.secretVault,
+          vramMonitor: services.vramMonitor,
+          engineClient: overrides.engineClient,
+          engineBaseUrl: overrides.engineBaseUrl,
+          bdiRuntime: overrides.bdiRuntime,
+          fetchImpl: effectiveIo.fetchImpl,
+          discoveryHooks: services.discoveryHooks,
+          sidecarSupervisorOptions: overrides.sidecarSupervisorOptions,
+        });
+        return 0;
+      }
 
       default: {
         const c = createAnsiPalette(effectiveIo.colorEnabled);

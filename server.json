@@ -1,0 +1,37 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.johngreetme/kytin-harness",
+  "title": "Kytin Harness",
+  "description": "Proof before disk. Deterministic verification for AI coding agents—in any editor.",
+  "version": "0.1.0",
+  "websiteUrl": "https://kytinltd.com",
+  "repository": {
+    "url": "https://github.com/johnGreetme/kytin-harness",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@kytin/cli",
+      "version": "0.1.0",
+      "runtimeHint": "npx",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ],
+  "_meta": {
+    "com.kytinltd/kytin-harness": {
+      "canonicalAlias": "com.kytinltd/kytin-harness",
+      "mcpProtocolVersion": "2026-07-28",
+      "statelessCertificationHandle": true,
+      "airGapCapable": true
+    }
+  }
+}

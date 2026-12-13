@@ -22,11 +22,13 @@
     "dist"
   ],
   "dependencies": {
-    "@kytin/core": "0.1.0"
+    "@kytin/acp-agent": "0.1.0",
+    "@kytin/core": "0.1.0",
+    "@kytin/mcp-server": "0.1.0"
   },
   "scripts": {
-    "build": "tsc -p ../core/tsconfig.json && tsc -p tsconfig.json",
-    "typecheck": "tsc -p ../core/tsconfig.json && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "build": "tsc -p ../core/tsconfig.json && tsc -p ../mcp-server/tsconfig.json && tsc -p ../acp-agent/tsconfig.json && tsc -p tsconfig.json",
+    "typecheck": "tsc -p ../core/tsconfig.json && tsc -p ../mcp-server/tsconfig.json && tsc -p ../acp-agent/tsconfig.json && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test dist-tests/tests/*.test.js"
   }
 }
