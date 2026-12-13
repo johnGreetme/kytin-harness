@@ -1,0 +1,32 @@
+{
+  "name": "kytin-harness",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Proof before disk. Deterministic verification for AI coding agents—in any editor.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/johnGreetme/kytin-harness.git"
+  },
+  "homepage": "https://kytinltd.com",
+  "bugs": {
+    "url": "https://github.com/johnGreetme/kytin-harness/issues"
+  },
+  "engines": {
+    "node": ">=20.18.2"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "verify:release": "node scripts/verify-release-readiness.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.3"
+  }
+}

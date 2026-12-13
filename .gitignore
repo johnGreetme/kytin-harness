@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-tests/
+*.tsbuildinfo
+.DS_Store
+*.vsix
+coverage/
+.kytin/worktrees/
+.kytin/sessions/
+.kytin/checkpoints/

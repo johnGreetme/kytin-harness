@@ -1,0 +1,54 @@
+{
+  "name": "@kytin/core",
+  "version": "0.1.0",
+  "description": "Headless Sovereign Verification Runtime for Kytin Harness — Proof before disk.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.18.2"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./common": {
+      "types": "./dist/common/index.d.ts",
+      "import": "./dist/common/index.js"
+    },
+    "./certifier": {
+      "types": "./dist/certifier/sidecarSupervisor.d.ts",
+      "import": "./dist/certifier/sidecarSupervisor.js"
+    },
+    "./security": {
+      "types": "./dist/security/index.d.ts",
+      "import": "./dist/security/index.js"
+    },
+    "./writegate": {
+      "types": "./dist/writegate/index.d.ts",
+      "import": "./dist/writegate/index.js"
+    },
+    "./workspace": {
+      "types": "./dist/workspace/index.d.ts",
+      "import": "./dist/workspace/index.js"
+    },
+    "./hardware": {
+      "types": "./dist/hardware/vramMonitor.d.ts",
+      "import": "./dist/hardware/vramMonitor.js"
+    },
+    "./bdi": {
+      "types": "./dist/bdi/index.d.ts",
+      "import": "./dist/bdi/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && node --test dist-tests/tests/*.test.js"
+  }
+}

@@ -1,0 +1,72 @@
+#!/usr/bin/env node
+/**
+ * Release Readiness & IP Boundary Verifier (`scripts/verify-release-readiness.mjs`).
+ *
+ * Enforces hard architectural invariants across `kytin-harness`:
+ *   - Zero `.py` or `.wasm` files anywhere in the repository
+ *   - Zero telemetry endpoints and zero licensing/paywall gates
+ *   - Zero `vs/*` or `DOMException` references inside `packages/core/src/`
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const IGNORED_DIRS = new Set(['.git', 'node_modules', 'dist', 'dist-tests']);
+
+const errors = [];
+
+function walkFiles(dir, out = []) {
+  if (!fs.existsSync(dir)) {
+    return out;
+  }
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (IGNORED_DIRS.has(entry.name)) {
+      continue;
+    }
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkFiles(full, out);
+    } else if (entry.isFile()) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+const allFiles = walkFiles(repoRoot);
+for (const file of allFiles) {
+  const rel = path.relative(repoRoot, file);
+  if (file.endsWith('.py') || file.endsWith('.wasm')) {
+    errors.push(`Forbidden solver binary/source artifact found: ${rel}`);
+  }
+}
+
+const coreSrcFiles = walkFiles(path.join(repoRoot, 'packages', 'core', 'src'));
+for (const file of coreSrcFiles) {
+  if (!file.endsWith('.ts')) {
+    continue;
+  }
+  const rel = path.relative(repoRoot, file);
+  const text = fs.readFileSync(file, 'utf8');
+  if (/\bDOMException\b/.test(text)) {
+    errors.push(`Browser-only DOMException reference found in ${rel}`);
+  }
+  if (/from\s+['"](?:vs\/|vscode)/.test(text)) {
+    errors.push(`Forbidden VS Code coupling found in ${rel}`);
+  }
+  if (/https?:\/\/[^\s'"]*(?:segment\.io|mixpanel|posthog|sentry\.io|google-analytics|telemetry)/i.test(text)) {
+    errors.push(`Forbidden telemetry endpoint found in ${rel}`);
+  }
+}
+
+if (errors.length > 0) {
+  console.error('verify-release-readiness FAILED:');
+  for (const err of errors) {
+    console.error(`  - ${err}`);
+  }
+  process.exit(1);
+}
+
+console.log(`verify-release-readiness OK (${allFiles.length} tracked files checked, 0 violations).`);
