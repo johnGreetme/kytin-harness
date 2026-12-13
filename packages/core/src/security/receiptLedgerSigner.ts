@@ -167,9 +167,12 @@ function normalizeTier2Approvals(
 export function verifyReceiptLedger(
   workspaceRoot: string,
   pubkeyPem?: string,
+  options?: { readonly receiptsDir?: string },
 ): ReceiptLedgerVerificationResult {
   const resolvedRoot = path.resolve(workspaceRoot);
-  const receiptsDir = path.join(resolvedRoot, RECEIPTS_SUBDIR);
+  const receiptsDir = options?.receiptsDir
+    ? path.resolve(options.receiptsDir)
+    : path.join(resolvedRoot, RECEIPTS_SUBDIR);
   const publicKeyPath = path.join(receiptsDir, PUBLIC_KEY_FILENAME);
   const indexPath = path.join(receiptsDir, LEDGER_INDEX_FILENAME);
   const verifiedAt = new Date().toISOString();

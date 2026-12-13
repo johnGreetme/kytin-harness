@@ -43,21 +43,28 @@ for (const file of allFiles) {
   }
 }
 
-const coreSrcFiles = walkFiles(path.join(repoRoot, 'packages', 'core', 'src'));
-for (const file of coreSrcFiles) {
-  if (!file.endsWith('.ts')) {
-    continue;
-  }
-  const rel = path.relative(repoRoot, file);
-  const text = fs.readFileSync(file, 'utf8');
-  if (/\bDOMException\b/.test(text)) {
-    errors.push(`Browser-only DOMException reference found in ${rel}`);
-  }
-  if (/from\s+['"](?:vs\/|vscode)/.test(text)) {
-    errors.push(`Forbidden VS Code coupling found in ${rel}`);
-  }
-  if (/https?:\/\/[^\s'"]*(?:segment\.io|mixpanel|posthog|sentry\.io|google-analytics|telemetry)/i.test(text)) {
-    errors.push(`Forbidden telemetry endpoint found in ${rel}`);
+const tsPackagesToAudit = [
+  path.join(repoRoot, 'packages', 'core', 'src'),
+  path.join(repoRoot, 'packages', 'cli', 'src'),
+];
+
+for (const pkgSrcDir of tsPackagesToAudit) {
+  const srcFiles = walkFiles(pkgSrcDir);
+  for (const file of srcFiles) {
+    if (!file.endsWith('.ts')) {
+      continue;
+    }
+    const rel = path.relative(repoRoot, file);
+    const text = fs.readFileSync(file, 'utf8');
+    if (/\bDOMException\b/.test(text)) {
+      errors.push(`Browser-only DOMException reference found in ${rel}`);
+    }
+    if (/from\s+['"](?:vs\/|vscode)/.test(text)) {
+      errors.push(`Forbidden VS Code coupling found in ${rel}`);
+    }
+    if (/https?:\/\/[^\s'"]*(?:segment\.io|mixpanel|posthog|sentry\.io|google-analytics|telemetry)/i.test(text)) {
+      errors.push(`Forbidden telemetry endpoint found in ${rel}`);
+    }
   }
 }
 
