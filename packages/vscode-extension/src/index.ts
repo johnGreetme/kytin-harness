@@ -1,0 +1,382 @@
+/**
+ * `kytin-harness` VS Code / Cursor / Windsurf Extension Entrypoint (`index.ts`).
+ *
+ * "Proof before disk. Deterministic verification for AI coding agents—in any editor."
+ */
+
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import type * as vscodeTypes from 'vscode';
+import {
+  KytinExtensionController,
+} from './extensionController.js';
+import {
+  computeResinEditorDiagnostics,
+} from './lspDiagnosticBridge.js';
+import {
+  registerNativeMcpProviderIfSupported,
+} from './mcpProvider.js';
+import {
+  KytinStatusBarController,
+} from './statusBar.js';
+import {
+  renderOnboardingWebviewHtml,
+  type OnboardingWebviewAction,
+} from './views/onboardingWebview.js';
+import {
+  renderReceiptInspectorWebviewHtml,
+  type ReceiptInspectorAction,
+} from './views/receiptInspectorWebview.js';
+import {
+  renderSettingsWebviewHtml,
+  type SettingsWebviewAction,
+} from './views/settingsWebview.js';
+import {
+  renderSidebarWebviewHtml,
+  type SidebarWebviewAction,
+} from './views/sidebarWebview.js';
+
+export * from './extensionController.js';
+export * from './lspDiagnosticBridge.js';
+export * from './mcpProvider.js';
+export * from './statusBar.js';
+export * from './views/domTypes.js';
+export * from './views/onboardingWebview.js';
+export * from './views/receiptInspectorWebview.js';
+export * from './views/settingsWebview.js';
+export * from './views/sidebarWebview.js';
+export * from './views/triLockStage.js';
+
+let activeStatusBar: KytinStatusBarController | null = null;
+
+function loadVsCodeApi(): typeof vscodeTypes {
+  const req = createRequire(import.meta.url);
+  return req('vscode') as typeof vscodeTypes;
+}
+
+export async function activate(context: vscodeTypes.ExtensionContext): Promise<void> {
+  const vscode = loadVsCodeApi();
+  const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+
+  const controller = new KytinExtensionController({
+    workspaceRoot: workspaceFolder,
+    extensionPath: context.extensionPath,
+    globalState: context.globalState,
+    onClipboardWrite: async (text) => {
+      await vscode.env.clipboard.writeText(text);
+    },
+    onPickBinaryPath: async () => {
+      const picked = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        canSelectFiles: true,
+        canSelectFolders: false,
+        openLabel: 'Select kytin-certifier binary',
+      });
+      return picked?.[0]?.fsPath ?? null;
+    },
+  });
+
+  // 1. Quiet Status Bar Pill
+  const rawItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+  activeStatusBar = new KytinStatusBarController(rawItem);
+  activeStatusBar.update( {
+    strictAirGapMode: controller.routingStore.getConfig().strictAirGapMode,
+    vramSleeping: false,
+    lockedRulesCount: 0,
+    ledgerValid: true,
+    ledgerVerifiedCount: 0,
+  });
+  context.subscriptions.push({ dispose: () => activeStatusBar?.dispose() });
+
+  const refreshStatusBar = (): void => {
+    const pres = controller.getStatusBarPresentation();
+    rawItem.text = pres.text;
+    rawItem.tooltip = pres.tooltip;
+  };
+  refreshStatusBar();
+
+  // 2. Native MCP Server Definition Provider (with clean guard for older forks)
+  const mcpReg = registerNativeMcpProviderIfSupported(
+    vscode as unknown as Parameters<typeof registerNativeMcpProviderIfSupported>[0],
+    {
+      extensionPath: context.extensionPath,
+      workspaceRoot: workspaceFolder,
+    },
+  );
+  context.subscriptions.push(mcpReg.disposable);
+
+  // 3. Live `.resin` 1-based line/column DiagnosticCollection (`kytin-resin`)
+  const resinDiagCollection = vscode.languages.createDiagnosticCollection('kytin-resin');
+  context.subscriptions.push(resinDiagCollection);
+
+  const publishResinDiagnostics = (doc: vscodeTypes.TextDocument): void => {
+    const isResin =
+      doc.languageId === 'resin' ||
+      doc.fileName.endsWith('.resin') ||
+      path.basename(doc.fileName) === 'invariants.resin';
+    if (!isResin) {
+      return;
+    }
+    const items = computeResinEditorDiagnostics(doc.getText()).map((d) => {
+      const range = new vscode.Range(d.startLine0, d.startCol0, d.endLine0, d.endCol0);
+      const diag = new vscode.Diagnostic(
+        range,
+        d.message,
+        d.isError ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning,
+      );
+      diag.code = d.code;
+      diag.source = 'kytin-resin';
+      return diag;
+    });
+    resinDiagCollection.set(doc.uri, items);
+  };
+
+  for (const doc of vscode.workspace.textDocuments) {
+    publishResinDiagnostics(doc);
+  }
+  context.subscriptions.push(
+    vscode.workspace.onDidOpenTextDocument(publishResinDiagnostics),
+    vscode.workspace.onDidChangeTextDocument((e) => publishResinDiagnostics(e.document)),
+    vscode.workspace.onDidCloseTextDocument((doc) => resinDiagCollection.delete(doc.uri)),
+  );
+
+  // Helper to resolve bundled `dist/webview-client.js` URI
+  const resolveClientScriptUri = (webview: vscodeTypes.Webview): string => {
+    const scriptUri = vscode.Uri.file(
+      path.join(context.extensionPath, 'dist', 'webview-client.js'),
+    );
+    return webview.asWebviewUri(scriptUri).toString();
+  };
+
+  // 4. Webview Panels (Onboarding, Unified Kytin Settings, Diff & Receipt Inspector)
+  let onboardingPanel: vscodeTypes.WebviewPanel | null = null;
+  let settingsPanel: vscodeTypes.WebviewPanel | null = null;
+  let sidebarWebviewView: vscodeTypes.WebviewView | null = null;
+
+  const refreshSidebarView = async (): Promise<void> => {
+    refreshStatusBar();
+    if (sidebarWebviewView) {
+      const model = await controller.getSidebarViewModel();
+      void sidebarWebviewView.webview.postMessage({ type: 'updateModel', model });
+    }
+  };
+
+  const openOnboardingPanel = (): void => {
+    controller.openOnboarding();
+    if (onboardingPanel) {
+      onboardingPanel.reveal();
+      return;
+    }
+    onboardingPanel = vscode.window.createWebviewPanel(
+      'kytin.onboarding',
+      'Welcome to Kytin',
+      vscode.ViewColumn.One,
+      {
+        enableScripts: true,
+        localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'dist'))],
+      },
+    );
+    onboardingPanel.webview.html = renderOnboardingWebviewHtml({
+      cspSource: onboardingPanel.webview.cspSource,
+      clientScriptUri: resolveClientScriptUri(onboardingPanel.webview),
+      initialModel: controller.getOnboardingViewModel(),
+    });
+    onboardingPanel.webview.onDidReceiveMessage(async (msg: OnboardingWebviewAction) => {
+      const nextModel = await controller.handleOnboardingAction(msg);
+      if (!controller.isOnboardingOpen) {
+        onboardingPanel?.dispose();
+        onboardingPanel = null;
+      } else {
+        void onboardingPanel?.webview.postMessage({ type: 'updateModel', model: nextModel });
+      }
+      await refreshSidebarView();
+    });
+    onboardingPanel.onDidDispose(() => {
+      onboardingPanel = null;
+    });
+  };
+
+  const openSettingsPanel = async (): Promise<void> => {
+    if (settingsPanel) {
+      settingsPanel.reveal();
+      const model = await controller.getSettingsViewModel();
+      void settingsPanel.webview.postMessage({ type: 'updateModel', model });
+      return;
+    }
+    settingsPanel = vscode.window.createWebviewPanel(
+      'kytin.settings',
+      'Kytin Settings',
+      vscode.ViewColumn.One,
+      {
+        enableScripts: true,
+        localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'dist'))],
+      },
+    );
+    settingsPanel.webview.html = renderSettingsWebviewHtml({
+      cspSource: settingsPanel.webview.cspSource,
+      clientScriptUri: resolveClientScriptUri(settingsPanel.webview),
+      initialModel: await controller.getSettingsViewModel(),
+    });
+    settingsPanel.webview.onDidReceiveMessage(async (msg: SettingsWebviewAction) => {
+      const nextModel = await controller.handleSettingsAction(msg);
+      if (msg.type === 'rerunOnboarding') {
+        openOnboardingPanel();
+      }
+      void settingsPanel?.webview.postMessage({ type: 'updateModel', model: nextModel });
+      await refreshSidebarView();
+    });
+    settingsPanel.onDidDispose(() => {
+      settingsPanel = null;
+    });
+  };
+
+  const openReceiptInspectorPanel = async (receiptId?: string): Promise<void> => {
+    const model = await controller.getReceiptInspectorViewModel(receiptId);
+    const panel = vscode.window.createWebviewPanel(
+      'kytin.receiptInspector',
+      `Kytin Receipt — ${model.receiptId}`,
+      vscode.ViewColumn.Active,
+      {
+        enableScripts: true,
+        localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'dist'))],
+      },
+    );
+    panel.webview.html = renderReceiptInspectorWebviewHtml({
+      cspSource: panel.webview.cspSource,
+      clientScriptUri: resolveClientScriptUri(panel.webview),
+      initialModel: model,
+    });
+    panel.webview.onDidReceiveMessage(async (msg: ReceiptInspectorAction) => {
+      const updated = await controller.handleReceiptInspectorAction(msg);
+      void panel.webview.postMessage({ type: 'updateModel', model: updated });
+      await refreshSidebarView();
+    });
+  };
+
+  // 5. Minimalist Sidebar Webview View (`kytin.sidebarView`)
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider('kytin.sidebarView', {
+      resolveWebviewView: async (webviewView) => {
+        sidebarWebviewView = webviewView;
+        webviewView.webview.options = {
+          enableScripts: true,
+          localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'dist'))],
+        };
+        webviewView.webview.html = renderSidebarWebviewHtml({
+          cspSource: webviewView.webview.cspSource,
+          clientScriptUri: resolveClientScriptUri(webviewView.webview),
+          initialModel: await controller.getSidebarViewModel(),
+        });
+        webviewView.webview.onDidReceiveMessage(async (msg: SidebarWebviewAction) => {
+          switch (msg.type) {
+            case 'openSettings':
+              await openSettingsPanel();
+              break;
+            case 'openRulesFile': {
+              const resinFile = path.join(workspaceFolder, '.kytin', 'invariants.resin');
+              if (!fs.existsSync(resinFile)) {
+                await controller.handleOnboardingAction({ type: 'createStarterRules' });
+              }
+              const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(resinFile));
+              await vscode.window.showTextDocument(doc);
+              break;
+            }
+            case 'rollbackLastCheckpoint':
+              await vscode.commands.executeCommand('kytin.rollbackLastCheckpoint');
+              break;
+            case 'verifyAuditLedger':
+              await vscode.commands.executeCommand('kytin.verifyAuditLedger');
+              break;
+            case 'freeGpuMemory':
+              await vscode.commands.executeCommand('kytin.freeGpuMemory');
+              break;
+            case 'openReceiptInspector':
+              await openReceiptInspectorPanel(msg.receiptId);
+              break;
+            case 'approvePending':
+            case 'denyPending':
+              controller.setLiveTriLockState(null, null);
+              await refreshSidebarView();
+              break;
+          }
+        });
+      },
+    }),
+  );
+
+  // 6. Register all 10 Kytin commands
+  context.subscriptions.push(
+    vscode.commands.registerCommand('kytin.openSettings', () => openSettingsPanel()),
+    vscode.commands.registerCommand('kytin.openOnboarding', () => openOnboardingPanel()),
+    vscode.commands.registerCommand('kytin.openReceiptInspector', (receiptId?: string) =>
+      openReceiptInspectorPanel(receiptId),
+    ),
+    vscode.commands.registerCommand('kytin.syncRules', async () => {
+      const resinFile = path.join(workspaceFolder, '.kytin', 'invariants.resin');
+      if (!fs.existsSync(resinFile)) {
+        await controller.handleOnboardingAction({ type: 'createStarterRules' });
+      }
+      await refreshSidebarView();
+      void vscode.window.showInformationMessage('Kytin: Locked rules (.resin) refreshed.');
+    }),
+    vscode.commands.registerCommand('kytin.rollbackLastCheckpoint', async () => {
+      const list = await controller.checkpointService.listCheckpoints(workspaceFolder);
+      const active = list.find((c) => c.status === 'active');
+      if (!active) {
+        void vscode.window.showWarningMessage('Kytin: No active checkpoint available to roll back.');
+        return;
+      }
+      await controller.handleReceiptInspectorAction({
+        type: 'rollbackReceipt',
+        receiptId: active.receiptId,
+      });
+      await refreshSidebarView();
+      void vscode.window.showInformationMessage(
+        `Kytin: Rolled back checkpoint ${active.checkpointId}.`,
+      );
+    }),
+    vscode.commands.registerCommand('kytin.verifyAuditLedger', async () => {
+      const next = await controller.handleSettingsAction({ type: 'verifyAuditLedger' });
+      await refreshSidebarView();
+      void vscode.window.showInformationMessage(`Kytin: ${next.statusBanner ?? next.ledgerSummary}`);
+    }),
+    vscode.commands.registerCommand('kytin.freeGpuMemory', async () => {
+      await controller.freeGpuMemory();
+      await refreshSidebarView();
+      void vscode.window.showInformationMessage('Kytin: GPU memory released (0% VRAM).');
+    }),
+    vscode.commands.registerCommand('kytin.toggleAirGapLock', async () => {
+      const nextVal = !controller.routingStore.getConfig().strictAirGapMode;
+      await controller.handleSettingsAction({
+        type: 'patchConfig',
+        patch: { strictAirGapMode: nextVal },
+      });
+      await refreshSidebarView();
+      void vscode.window.showInformationMessage(
+        `Kytin: Strict Air-Gap Mode ${nextVal ? 'ENABLED' : 'DISABLED'}.`,
+      );
+    }),
+    vscode.commands.registerCommand('kytin.configureWorkspaceMcp', async () => {
+      await controller.handleSettingsAction({ type: 'configureWorkspaceMcp' });
+      void vscode.window.showInformationMessage('Kytin: Configured .mcp.json in workspace.');
+    }),
+    vscode.commands.registerCommand('kytin.recommendExtensionToTeam', async () => {
+      await controller.handleSettingsAction({ type: 'recommendExtensionToTeam' });
+      void vscode.window.showInformationMessage(
+        'Kytin: Added kytin.kytin-harness to .vscode/extensions.json.',
+      );
+    }),
+  );
+
+  // 7. Auto-launch 4-step Onboarding Wizard once on fresh install
+  const bootResult = controller.boot();
+  if (bootResult.autoLaunchedOnboarding) {
+    openOnboardingPanel();
+  }
+}
+
+export function deactivate(): void {
+  activeStatusBar?.dispose();
+  activeStatusBar = null;
+}

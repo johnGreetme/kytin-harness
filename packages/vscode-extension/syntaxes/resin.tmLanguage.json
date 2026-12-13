@@ -1,0 +1,113 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Resin Invariants",
+  "scopeName": "source.resin",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#attributes" },
+    { "include": "#invariantDeclaration" },
+    { "include": "#predicateFields" },
+    { "include": "#coreFields" },
+    { "include": "#constants" },
+    { "include": "#strings" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.number-sign.resin",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "attributes": {
+      "patterns": [
+        {
+          "name": "meta.attribute.resin",
+          "begin": "\\[",
+          "end": "\\]",
+          "patterns": [
+            {
+              "name": "storage.modifier.attribute.resin",
+              "match": "\\b(deprecated|supersedes)\\b"
+            },
+            { "include": "#strings" },
+            {
+              "name": "entity.name.type.invariant.resin",
+              "match": "\\b[A-Za-z_][A-Za-z0-9_-]*\\b"
+            }
+          ]
+        }
+      ]
+    },
+    "invariantDeclaration": {
+      "patterns": [
+        {
+          "match": "\\b(invariant)\\s+([A-Za-z_][A-Za-z0-9_-]*)",
+          "captures": {
+            "1": { "name": "keyword.control.invariant.resin" },
+            "2": { "name": "entity.name.function.invariant.resin" }
+          }
+        }
+      ]
+    },
+    "predicateFields": {
+      "patterns": [
+        {
+          "match": "\\b(forbid_pattern|require_pattern|forbid_import|expr)\\s*(:)",
+          "captures": {
+            "1": { "name": "keyword.other.predicate.resin" },
+            "2": { "name": "punctuation.separator.key-value.resin" }
+          }
+        }
+      ]
+    },
+    "coreFields": {
+      "patterns": [
+        {
+          "match": "\\b(scope|severity|rule|supersedes|deprecated)\\s*(:)",
+          "captures": {
+            "1": { "name": "support.type.property-name.resin" },
+            "2": { "name": "punctuation.separator.key-value.resin" }
+          }
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.severity.resin",
+          "match": "\\b(hard|advisory|true|false)\\b"
+        },
+        {
+          "name": "constant.numeric.resin",
+          "match": "\\b\\d+(?:\\.\\d+)?\\b"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.resin",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.resin",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.logical.resin",
+          "match": "(==|!=|<=|>=|<|>|&&|\\|\\||!)"
+        }
+      ]
+    }
+  }
+}

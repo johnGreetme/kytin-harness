@@ -1,0 +1,200 @@
+name: Publish Kytin Harness Extension (VS Code Marketplace OIDC & Open VSX)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      certifier_release_url_base:
+        description: "Base URL containing signed kytin-certifier native release archives + SHA256SUMS.txt"
+        required: false
+        default: "https://github.com/johnGreetme/kytin-certifier/releases/latest/download"
+      dry_run:
+        description: "Package and audit target .vsix bundles without publishing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  package-target-vsix:
+    name: Build & Verify VSIX (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: darwin-arm64
+            runner: macos-14
+            archive_name: kytin-certifier-darwin-arm64.tar.gz
+            binary_name: kytin-certifier
+          - target: linux-x64
+            runner: ubuntu-latest
+            archive_name: kytin-certifier-linux-x64.tar.gz
+            binary_name: kytin-certifier
+          - target: win32-x64
+            runner: windows-latest
+            archive_name: kytin-certifier-win32-x64.zip
+            binary_name: kytin-certifier.exe
+
+    steps:
+      - name: Checkout kytin-harness
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20.18.2
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20.18.2"
+          cache: "npm"
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Typecheck, build, and run unit tests
+        run: |
+          npm run typecheck
+          npm run build
+          npm test
+
+      - name: Stage compiled native kytin-certifier binary for ${{ matrix.target }}
+        shell: bash
+        env:
+          RELEASE_BASE: ${{ inputs.certifier_release_url_base || vars.KYTIN_CERTIFIER_RELEASE_BASE || 'https://github.com/johnGreetme/kytin-certifier/releases/latest/download' }}
+          ARCHIVE_NAME: ${{ matrix.archive_name }}
+          BINARY_NAME: ${{ matrix.binary_name }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="packages/vscode-extension/resources/kytin-certifier/bin"
+          mkdir -p "$STAGE_DIR"
+          TMP_DL="$(mktemp -d)"
+          curl -fsSL "${RELEASE_BASE}/SHA256SUMS.txt" -o "${TMP_DL}/SHA256SUMS.txt"
+          curl -fsSL "${RELEASE_BASE}/${ARCHIVE_NAME}" -o "${TMP_DL}/${ARCHIVE_NAME}"
+          EXPECTED_SHA="$(grep " ${ARCHIVE_NAME}$" "${TMP_DL}/SHA256SUMS.txt" | awk '{print $1}')"
+          if [ -z "${EXPECTED_SHA}" ]; then
+            echo "Missing checksum entry for ${ARCHIVE_NAME} in SHA256SUMS.txt" >&2
+            exit 1
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            ACTUAL_SHA="$(sha256sum "${TMP_DL}/${ARCHIVE_NAME}" | awk '{print $1}')"
+          else
+            ACTUAL_SHA="$(shasum -a 256 "${TMP_DL}/${ARCHIVE_NAME}" | awk '{print $1}')"
+          fi
+          if [ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]; then
+            echo "SHA-256 mismatch for ${ARCHIVE_NAME}: expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}" >&2
+            exit 1
+          fi
+          if [[ "${ARCHIVE_NAME}" == *.zip ]]; then
+            unzip -q "${TMP_DL}/${ARCHIVE_NAME}" -d "${TMP_DL}/unpacked"
+          else
+            mkdir -p "${TMP_DL}/unpacked"
+            tar -xzf "${TMP_DL}/${ARCHIVE_NAME}" -C "${TMP_DL}/unpacked"
+          fi
+          FOUND_BIN="$(find "${TMP_DL}/unpacked" -type f -name "${BINARY_NAME}" | head -n 1)"
+          if [ -z "${FOUND_BIN}" ]; then
+            echo "Compiled ${BINARY_NAME} not found in archive ${ARCHIVE_NAME}" >&2
+            exit 1
+          fi
+          cp "${FOUND_BIN}" "${STAGE_DIR}/${BINARY_NAME}"
+          chmod +x "${STAGE_DIR}/${BINARY_NAME}" || true
+          # Hard IP gate: ensure zero raw .py or .wasm artifacts were unpacked
+          if find "packages/vscode-extension/resources" -type f \( -name "*.py" -o -name "*.wasm" \) | grep -q .; then
+            echo "Forbidden .py or .wasm artifact found in staged resources" >&2
+            exit 1
+          fi
+
+      - name: Run release readiness & VSIX tree verification
+        run: node scripts/verify-release-readiness.mjs
+
+      - name: Package platform-specific VSIX (${{ matrix.target }})
+        working-directory: packages/vscode-extension
+        run: >-
+          npx vsce package
+          --target ${{ matrix.target }}
+          --no-dependencies
+          --out kytin-harness-${{ matrix.target }}.vsix
+
+      - name: Upload VSIX artifact (${{ matrix.target }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsix-${{ matrix.target }}
+          path: packages/vscode-extension/kytin-harness-${{ matrix.target }}.vsix
+          if-no-files-found: error
+
+  publish-vscode-marketplace-oidc:
+    name: Publish to VS Code Marketplace (OIDC Trusted Publishing)
+    needs: package-target-vsix
+    if: ${{ inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    environment: vscode-marketplace
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout kytin-harness
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20.18.2
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20.18.2"
+          cache: "npm"
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Download all target VSIX artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: vsix-*
+          path: ./vsix-artifacts
+          merge-multiple: true
+
+      - name: Acquire GitHub Actions OIDC token & publish target VSIXs (zero Azure DevOps PATs)
+        env:
+          ACTIONS_ID_TOKEN_REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
+        run: |
+          set -euo pipefail
+          for vsix in ./vsix-artifacts/kytin-harness-*.vsix; do
+            echo "Publishing ${vsix} to VS Code Marketplace via GitHub OIDC Trusted Publishing..."
+            npx --prefix packages/vscode-extension vsce publish --packagePath "${vsix}" --azure-credential
+          done
+
+  publish-open-vsx:
+    name: Publish to Open VSX (Cursor / VSCodium / Windsurf)
+    needs: package-target-vsix
+    if: ${{ inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    environment: open-vsx
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout kytin-harness
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20.18.2
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20.18.2"
+          cache: "npm"
+
+      - name: Download all target VSIX artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: vsix-*
+          path: ./vsix-artifacts
+          merge-multiple: true
+
+      - name: Publish target VSIXs to Open VSX Registry
+        env:
+          OVSX_PAT: ${{ secrets.OPEN_VSX_TOKEN }}
+        run: |
+          set -euo pipefail
+          for vsix in ./vsix-artifacts/kytin-harness-*.vsix; do
+            target="$(basename "${vsix}" .vsix | sed 's/^kytin-harness-//')"
+            echo "Publishing ${vsix} (target=${target}) to Open VSX..."
+            npx --yes ovsx@latest publish "${vsix}" --target "${target}" -p "${OVSX_PAT}"
+          done

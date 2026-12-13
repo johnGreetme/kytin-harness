@@ -1,0 +1,28 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "./src",
+    "outDir": "./dist-esm",
+    "types": [
+      "node",
+      "vscode"
+    ]
+  },
+  "references": [
+    {
+      "path": "../core"
+    },
+    {
+      "path": "../mcp-server"
+    },
+    {
+      "path": "../acp-agent"
+    },
+    {
+      "path": "../cli"
+    }
+  ],
+  "include": [
+    "src/**/*.ts"
+  ]
+}

@@ -1,0 +1,231 @@
+{
+  "name": "kytin-harness",
+  "displayName": "Kytin Harness",
+  "publisher": "kytin",
+  "version": "0.1.0",
+  "pricing": "Free",
+  "description": "Proof before disk. Deterministic verification for AI coding agents—in any editor.",
+  "type": "module",
+  "icon": "media/icon-harness.png",
+  "galleryBanner": {
+    "color": "#0D0F14",
+    "theme": "dark"
+  },
+  "license": "SEE LICENSE IN LICENSE",
+  "homepage": "https://kytinltd.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/johnGreetme/kytin-harness"
+  },
+  "bugs": {
+    "url": "https://github.com/johnGreetme/kytin-harness/issues"
+  },
+  "qna": "marketplace",
+  "engines": {
+    "vscode": "^1.96.0",
+    "node": ">=20.18.2"
+  },
+  "categories": [
+    "Linters",
+    "Programming Languages",
+    "Testing",
+    "Machine Learning",
+    "Other"
+  ],
+  "keywords": [
+    "mcp",
+    "acp",
+    "ai-agent",
+    "verification",
+    "formal-verification",
+    "z3",
+    "invariants",
+    "resin",
+    "guardrails",
+    "safety",
+    "air-gap",
+    "local-llm",
+    "audit-ledger",
+    "ed25519",
+    "writegate",
+    "copilot",
+    "cursor",
+    "zed",
+    "ci-gate",
+    "diff-review",
+    "rollback",
+    "vram",
+    "sovereign-ai",
+    "claude-code"
+  ],
+  "activationEvents": [
+    "onLanguage:resin",
+    "workspaceContains:**/.kytin/**",
+    "onCommand:kytin.openSettings",
+    "onCommand:kytin.openOnboarding"
+  ],
+  "main": "./dist/extension.cjs",
+  "types": "./dist-esm/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist-esm/index.d.ts",
+      "import": "./dist-esm/index.js"
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "kytin.openSettings",
+        "category": "Kytin",
+        "title": "Open Settings"
+      },
+      {
+        "command": "kytin.openOnboarding",
+        "category": "Kytin",
+        "title": "Run Onboarding Wizard"
+      },
+      {
+        "command": "kytin.syncRules",
+        "category": "Kytin",
+        "title": "Sync Locked Rules (.resin)"
+      },
+      {
+        "command": "kytin.rollbackLastCheckpoint",
+        "category": "Kytin",
+        "title": "Rollback Last Checkpoint"
+      },
+      {
+        "command": "kytin.verifyAuditLedger",
+        "category": "Kytin",
+        "title": "Verify Signed Audit Ledger"
+      },
+      {
+        "command": "kytin.freeGpuMemory",
+        "category": "Kytin",
+        "title": "Free GPU Memory (0% VRAM)"
+      },
+      {
+        "command": "kytin.toggleAirGapLock",
+        "category": "Kytin",
+        "title": "Toggle Strict Air-Gap Lock"
+      },
+      {
+        "command": "kytin.openReceiptInspector",
+        "category": "Kytin",
+        "title": "Open Diff & Receipt Inspector"
+      },
+      {
+        "command": "kytin.configureWorkspaceMcp",
+        "category": "Kytin",
+        "title": "Configure MCP in Workspace"
+      },
+      {
+        "command": "kytin.recommendExtensionToTeam",
+        "category": "Kytin",
+        "title": "Recommend Extension to Team"
+      }
+    ],
+    "configuration": {
+      "title": "Kytin Harness",
+      "properties": {
+        "kytin.editApprovalMode": {
+          "type": "string",
+          "enum": [
+            "manual",
+            "auto_certified"
+          ],
+          "enumDescriptions": [
+            "Review Every Edit: pause for your sign-off after all three verification checks pass.",
+            "Auto-Apply Verified Edits: apply automatically once all three verification checks pass."
+          ],
+          "default": "manual",
+          "markdownDescription": "Choose whether verified AI edits pause for your review (`manual`) or apply automatically once all three safety checks pass (`auto_certified`)."
+        },
+        "kytin.blockNewCodeErrors": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Block candidate AI edits before touching disk whenever they introduce net new editor/LSP error diagnostics."
+        },
+        "kytin.strictAirGapMode": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Enforce Strict Zero-Egress Air-Gap Mode, blocking all public internet traffic so verification and local AI stay 100% on your machine or private LAN."
+        },
+        "kytin.autoGpuSleep": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Automatically flush SQLite WAL state and unload local model weights down to **0% GPU VRAM** when idle or before heavy local builds."
+        },
+        "kytin.showTechnicalTelemetry": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Display raw mathematical verification metrics (`V(s)`, `D(c)`, `G(pi)`) alongside plain-English status labels."
+        },
+        "kytin.customCertifierPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Optional custom filesystem path to a compiled `kytin-certifier` binary override."
+        }
+      }
+    },
+    "languages": [
+      {
+        "id": "resin",
+        "aliases": [
+          "Resin Invariants",
+          "resin"
+        ],
+        "extensions": [
+          ".resin"
+        ],
+        "filenames": [
+          "invariants.resin"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "resin",
+        "scopeName": "source.resin",
+        "path": "./syntaxes/resin.tmLanguage.json"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "kytin-sidebar",
+          "title": "Kytin Harness",
+          "icon": "media/icon-harness.svg"
+        }
+      ]
+    },
+    "views": {
+      "kytin-sidebar": [
+        {
+          "type": "webview",
+          "id": "kytin.sidebarView",
+          "name": "Kytin Protection"
+        }
+      ]
+    },
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "kytin.mcpProvider",
+        "label": "Kytin Certified Gate"
+      }
+    ]
+  },
+  "devDependencies": {
+    "@kytin/acp-agent": "0.1.0",
+    "@kytin/cli": "0.1.0",
+    "@kytin/core": "0.1.0",
+    "@kytin/mcp-server": "0.1.0"
+  },
+  "scripts": {
+    "build": "tsc -p ../core/tsconfig.json && tsc -p ../mcp-server/tsconfig.json && tsc -p ../acp-agent/tsconfig.json && tsc -p ../cli/tsconfig.json && tsc -p tsconfig.json && node scripts/bundle-vsix.mjs",
+    "typecheck": "tsc -p ../core/tsconfig.json && tsc -p ../mcp-server/tsconfig.json && tsc -p ../acp-agent/tsconfig.json && tsc -p ../cli/tsconfig.json && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist-tests/tests/*.test.js",
+    "package:vsix": "npm run build && npx vsce package --no-dependencies"
+  }
+}
