@@ -153,14 +153,11 @@ jobs:
           merge-multiple: true
 
       - name: Acquire GitHub Actions OIDC token & publish target VSIXs (zero Azure DevOps PATs)
-        env:
-          ACTIONS_ID_TOKEN_REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
-          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
         run: |
           set -euo pipefail
           for vsix in ./vsix-artifacts/kytin-harness-*.vsix; do
             echo "Publishing ${vsix} to VS Code Marketplace via GitHub OIDC Trusted Publishing..."
-            npx --prefix packages/vscode-extension vsce publish --packagePath "${vsix}" --azure-credential
+            npx vsce publish --oidc --packagePath "${vsix}"
           done
 
   publish-open-vsx:
