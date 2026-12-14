@@ -37,7 +37,7 @@ jobs:
             binary_name: kytin-certifier
           - target: win32-x64
             runner: windows-latest
-            archive_name: kytin-certifier-win32-x64.zip
+            archive_name: kytin-certifier-win32-x64.tar.gz
             binary_name: kytin-certifier.exe
 
     steps:
@@ -86,10 +86,10 @@ jobs:
             echo "SHA-256 mismatch for ${ARCHIVE_NAME}: expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}" >&2
             exit 1
           fi
+          mkdir -p "${TMP_DL}/unpacked"
           if [[ "${ARCHIVE_NAME}" == *.zip ]]; then
-            unzip -q "${TMP_DL}/${ARCHIVE_NAME}" -d "${TMP_DL}/unpacked"
+            python -m zipfile -e "${TMP_DL}/${ARCHIVE_NAME}" "${TMP_DL}/unpacked"
           else
-            mkdir -p "${TMP_DL}/unpacked"
             tar -xzf "${TMP_DL}/${ARCHIVE_NAME}" -C "${TMP_DL}/unpacked"
           fi
           FOUND_BIN="$(find "${TMP_DL}/unpacked" -type f -name "${BINARY_NAME}" | head -n 1)"
