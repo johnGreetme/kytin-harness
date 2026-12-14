@@ -373,11 +373,15 @@ for (const relOut of requiredBuildOutputs) {
 // ---------------------------------------------------------------------------
 // 9. Verify packaged `.vsix` file tree cleanly via `vsce ls --tree`
 // ---------------------------------------------------------------------------
-const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-const vsceRes = spawnSync(npxBin, ['vsce', 'ls', '--tree', '--no-dependencies'], {
-  cwd: extRoot,
-  encoding: 'utf8',
-});
+const vsceEntry = path.join(repoRoot, 'node_modules', '@vscode', 'vsce', 'vsce');
+const vsceRes = spawnSync(
+  process.execPath,
+  [vsceEntry, 'ls', '--tree', '--no-dependencies'],
+  {
+    cwd: extRoot,
+    encoding: 'utf8',
+  },
+);
 
 if (vsceRes.status !== 0) {
   errors.push(
