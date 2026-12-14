@@ -9,7 +9,7 @@ on:
       certifier_release_url_base:
         description: "Base URL containing signed kytin-certifier native release archives + SHA256SUMS.txt"
         required: false
-        default: "https://github.com/johnGreetme/kytin-certifier/releases/latest/download"
+        default: "https://github.com/johnGreetme/kytin-harness/releases/download/engine-v0.3.2"
       dry_run:
         description: "Package and audit target .vsix bundles without publishing"
         type: boolean
@@ -62,7 +62,7 @@ jobs:
       - name: Stage compiled native kytin-certifier binary for ${{ matrix.target }}
         shell: bash
         env:
-          RELEASE_BASE: ${{ inputs.certifier_release_url_base || vars.KYTIN_CERTIFIER_RELEASE_BASE || 'https://github.com/johnGreetme/kytin-certifier/releases/latest/download' }}
+          RELEASE_BASE: ${{ inputs.certifier_release_url_base || vars.KYTIN_CERTIFIER_RELEASE_BASE || 'https://github.com/johnGreetme/kytin-harness/releases/download/engine-v0.3.2' }}
           ARCHIVE_NAME: ${{ matrix.archive_name }}
           BINARY_NAME: ${{ matrix.binary_name }}
         run: |
@@ -195,3 +195,44 @@ jobs:
             echo "Publishing ${vsix} (target=${target}) to Open VSX..."
             npx --yes ovsx@latest publish "${vsix}" --target "${target}" -p "${OVSX_PAT}"
           done
+
+  publish-github-release:
+    name: Create Public GitHub Release (VSIXs + Native Engine Binaries)
+    needs: package-target-vsix
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all target VSIX artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: vsix-*
+          path: ./release-bundle
+          merge-multiple: true
+
+      - name: Fetch binary-only engine archives + SHA256SUMS.txt for latest CLI downloads
+        env:
+          RELEASE_BASE: ${{ inputs.certifier_release_url_base || vars.KYTIN_CERTIFIER_RELEASE_BASE || 'https://github.com/johnGreetme/kytin-harness/releases/download/engine-v0.3.2' }}
+        run: |
+          set -euo pipefail
+          for asset in \
+            SHA256SUMS.txt \
+            kytin-certifier-darwin-arm64.tar.gz \
+            kytin-certifier-linux-x64.tar.gz \
+            kytin-certifier-win32-x64.tar.gz \
+            kytin-certifier-win32-x64.zip; do
+            curl -fsSL "${RELEASE_BASE}/${asset}" -o "./release-bundle/${asset}"
+          done
+
+      - name: Publish GitHub Release (${{ github.ref_name }})
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "Kytin Harness ${{ github.ref_name }} — Proof before disk."
+          make_latest: true
+          files: |
+            ./release-bundle/kytin-harness-*.vsix
+            ./release-bundle/kytin-certifier-*.tar.gz
+            ./release-bundle/kytin-certifier-*.zip
+            ./release-bundle/SHA256SUMS.txt
