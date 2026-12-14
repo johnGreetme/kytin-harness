@@ -71,6 +71,7 @@ function makeTempDir(prefix: string): string {
 function initGitRepo(repoDir: string): void {
   fs.mkdirSync(repoDir, { recursive: true });
   execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: repoDir, stdio: 'ignore' });
   execFileSync('git', ['config', 'user.email', 'test@kytinltd.com'], {
     cwd: repoDir,
     stdio: 'ignore',

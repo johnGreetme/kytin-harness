@@ -139,6 +139,7 @@ test('WorktreeSupervisor & 4-Lock WorktreeMergeGate manage isolated git worktree
     const repoRoot = path.join(tmpDir, 'repo');
     fs.mkdirSync(path.join(repoRoot, 'src'), { recursive: true });
     runGitSync(repoRoot, ['init', '-b', 'main']);
+    runGitSync(repoRoot, ['config', 'core.autocrlf', 'false']);
     runGitSync(repoRoot, ['config', 'user.name', 'Kytin Test']);
     runGitSync(repoRoot, ['config', 'user.email', 'test@kytin.local']);
     fs.writeFileSync(path.join(repoRoot, '.gitignore'), '.kytin/\n', 'utf8');
