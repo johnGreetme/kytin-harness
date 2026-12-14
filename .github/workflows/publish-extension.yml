@@ -28,7 +28,7 @@ jobs:
       matrix:
         include:
           - target: darwin-arm64
-            runner: macos-latest
+            runner: ubuntu-latest
             archive_name: kytin-certifier-darwin-arm64.tar.gz
             binary_name: kytin-certifier
           - target: linux-x64
