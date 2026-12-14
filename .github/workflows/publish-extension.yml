@@ -157,7 +157,7 @@ jobs:
           set -euo pipefail
           for vsix in ./vsix-artifacts/kytin-harness-*.vsix; do
             echo "Publishing ${vsix} to VS Code Marketplace via GitHub OIDC Trusted Publishing..."
-            npx vsce publish --oidc --packagePath "${vsix}"
+            npx vsce publish --oidc --skip-duplicate --packagePath "${vsix}"
           done
 
   publish-open-vsx:
@@ -191,9 +191,8 @@ jobs:
         run: |
           set -euo pipefail
           for vsix in ./vsix-artifacts/kytin-harness-*.vsix; do
-            target="$(basename "${vsix}" .vsix | sed 's/^kytin-harness-//')"
-            echo "Publishing ${vsix} (target=${target}) to Open VSX..."
-            npx --yes ovsx@latest publish "${vsix}" --target "${target}" -p "${OVSX_PAT}"
+            echo "Publishing ${vsix} to Open VSX..."
+            npx --yes ovsx@latest publish "${vsix}" --skip-duplicate -p "${OVSX_PAT}"
           done
 
   publish-github-release:
@@ -224,6 +223,7 @@ jobs:
             kytin-certifier-win32-x64.zip; do
             curl -fsSL "${RELEASE_BASE}/${asset}" -o "./release-bundle/${asset}"
           done
+          cp "./release-bundle/SHA256SUMS.txt" "./release-bundle/SHA256SUMS"
 
       - name: Publish GitHub Release (${{ github.ref_name }})
         uses: softprops/action-gh-release@v2
@@ -236,3 +236,4 @@ jobs:
             ./release-bundle/kytin-certifier-*.tar.gz
             ./release-bundle/kytin-certifier-*.zip
             ./release-bundle/SHA256SUMS.txt
+            ./release-bundle/SHA256SUMS

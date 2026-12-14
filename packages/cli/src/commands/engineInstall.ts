@@ -285,6 +285,7 @@ export async function runEngineInstallCommand(
         const candidateManifestPaths = [
           ...(checksumFileFlag ? [path.resolve(io.cwd, checksumFileFlag)] : []),
           `${archivePath}.sha256`,
+          path.join(path.dirname(archivePath), 'SHA256SUMS.txt'),
           path.join(path.dirname(archivePath), 'SHA256SUMS'),
         ];
         for (const manifestPath of candidateManifestPaths) {
@@ -307,12 +308,17 @@ export async function runEngineInstallCommand(
           ? `https://github.com/${releaseRepo}/releases/latest/download`
           : `https://github.com/${releaseRepo}/releases/download/${encodeURIComponent(releaseTag)}`;
       const checksumUrl = `${baseReleaseUrl}/SHA256SUMS`;
+      const checksumTxtUrl = `${baseReleaseUrl}/SHA256SUMS.txt`;
       const archiveUrl = `${baseReleaseUrl}/${target.archiveFileName}`;
 
       assertOutboundUrlAllowed(checksumUrl, cfg, 'engine_install');
+      assertOutboundUrlAllowed(checksumTxtUrl, cfg, 'engine_install');
       assertOutboundUrlAllowed(archiveUrl, cfg, 'engine_install');
 
-      const checksumResp = await io.fetchImpl(checksumUrl, { method: 'GET', headers: {} });
+      let checksumResp = await io.fetchImpl(checksumUrl, { method: 'GET', headers: {} });
+      if (!checksumResp.ok) {
+        checksumResp = await io.fetchImpl(checksumTxtUrl, { method: 'GET', headers: {} });
+      }
       if (!checksumResp.ok) {
         throw new Error(
           `Failed to download release checksum manifest (${checksumUrl}): HTTP ${checksumResp.status}`,
