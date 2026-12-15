@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & Editor Setup Help (GitHub Discussions)
+    url: https://github.com/johnGreetme/kytin-harness/discussions
+    about: Ask questions, share .resin invariant rules, and get help configuring your editor or CI pipeline.
+  - name: Official Documentation (kytinltd.com)
+    url: https://kytinltd.com
+    about: Read guides, architecture docs, and verification walkthroughs.
+  - name: Report a Security Vulnerability
+    url: https://github.com/johnGreetme/kytin-harness/security/policy
+    about: Privately report security issues under our responsible disclosure policy.

@@ -1,0 +1,79 @@
+name: Bug Report
+description: Report a reproducible bug in Kytin Harness (extension, CLI, MCP server, ACP agent, or CI gate)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve **Kytin Harness**! Please include enough detail so we can reproduce the issue offline.
+        For security vulnerabilities, please use our [Security Policy](https://github.com/johnGreetme/kytin-harness/security/policy) instead of opening a public issue.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Provide a clear and concise summary of the bug.
+      placeholder: Describe what went wrong and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component / Editor
+      description: Which editor integration or runtime component were you using?
+      options:
+        - VS Code Extension (VS Code)
+        - VS Code Extension (Cursor / Windsurf / Antigravity / VSCodium)
+        - MCP Server (Claude Code / Workspace .mcp.json)
+        - ACP v1 Agent (Zed / JetBrains / Neovim)
+        - Kytin CLI / Interactive REPL
+        - CI PR Gate (kytin ci-gate)
+        - Headless Core (@kytin/core) / .resin Rules
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System & Architecture
+      options:
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / x64)
+        - Linux (x64)
+        - Linux (arm64)
+        - Windows (x64)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Kytin Harness & Node.js Version
+      placeholder: "e.g., Kytin Harness v0.1.1, Node v22.11.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal steps, commands, or `.kytin/invariants.resin` rule needed to reproduce the issue.
+      placeholder: |
+        1. Run `kytin ...`
+        2. Propose edit to `src/...`
+        3. Observe error...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics (`kytin doctor` output or logs)
+      description: Paste relevant output from `kytin doctor` or the extension Output channel. Please confirm no private code or tokens are included.
+      render: text
+    validations:
+      required: false

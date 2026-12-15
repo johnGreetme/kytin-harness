@@ -1,0 +1,48 @@
+name: Feature Request
+description: Propose a new capability, editor integration, or .resin predicate for Kytin Harness
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea that makes **Proof before disk.** even stronger? Tell us about the workflow you want to unlock.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What limitation or safety gap are you trying to solve?
+      placeholder: Explain the workflow or failure mode you encountered with AI coding agents.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the behavior, CLI flag, MCP tool, `.resin` predicate, or UX you would like to see.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: area
+    attributes:
+      label: Relevant Areas
+      options:
+        - label: ".resin Rule DSL & Predicates"
+        - label: "Three-Key WriteGate / Ed25519 Ledger"
+        - label: "VS Code / Open VSX Extension"
+        - label: "MCP Server (kytin mcp)"
+        - label: "ACP v1 Agent (kytin acp)"
+        - label: "CLI / Interactive REPL / CI PR Gate"
+        - label: "ShellGuard / Parallel Git Worktrees"
+        - label: "Air-Gap Mode / GPU VRAM Governance"
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered or Additional Context
+      description: Share any workarounds, examples, or references.
+    validations:
+      required: false

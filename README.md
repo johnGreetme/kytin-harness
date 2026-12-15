@@ -8,9 +8,10 @@
 
 <br />
 
-[![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/kytin.kytin-harness?label=VS%20Code%20Marketplace&logo=visualstudiocode&color=007ACC)](https://marketplace.visualstudio.com/items?itemName=kytin.kytin-harness)
+[![VS Code Marketplace](https://vsmarketplacebadges.dev/version-short/kytin.kytin-harness.svg?label=VS%20Code%20Marketplace&color=007ACC)](https://marketplace.visualstudio.com/items?itemName=kytin.kytin-harness)
 [![Open VSX Registry](https://img.shields.io/open-vsx/v/kytin/kytin-harness?label=Open%20VSX%20%28Cursor%20%2F%20Windsurf%29&color=10B981)](https://open-vsx.org/extension/kytin/kytin-harness)
 [![Latest Release](https://img.shields.io/github/v/release/johnGreetme/kytin-harness?label=Release&color=0EA5E9)](https://github.com/johnGreetme/kytin-harness/releases/latest)
+[![CI](https://github.com/johnGreetme/kytin-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/johnGreetme/kytin-harness/actions/workflows/ci.yml)
 [![Protocols](https://img.shields.io/badge/Protocols-MCP%202026--07--28%20%C2%B7%20ACP%20v1-6366F1)](#install-in-any-editor)
 [![Zero Telemetry](https://img.shields.io/badge/Privacy-Zero%20Telemetry%20%C2%B7%20Air--Gap%20Ready-059669)](#air-gap-lock--0-vram-governance)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B.svg)](./LICENSE)
