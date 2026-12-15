@@ -16,30 +16,55 @@
 [![Zero Telemetry](https://img.shields.io/badge/Privacy-Zero%20Telemetry%20%C2%B7%20Air--Gap%20Ready-059669)](#air-gap-lock--0-vram-governance)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B.svg)](./LICENSE)
 
-**Deterministic verification for AI coding agents — in VS Code, Cursor, Antigravity, Claude Code, Windsurf, Zed, JetBrains, Neovim & CI.**
+**Hard pre-write guardrails and cryptographic PR receipts for AI coding agents.**
 
-[Why Kytin](#why-kytin) · [10-Second Offline Demo](#try-it-in-10-seconds-offline) · [Install in Any Editor](#install-in-any-editor) · [`.resin` Rules](#declarative-rules-with-teeth-kytininvariantsresin) · [How It Works](#how-proof-before-disk-works) · [CI PR Gate](#block-unverified-ai-code-in-pull-requests) · [Architecture](#monorepo--three-repository-architecture)
+[Why Kytin Harness](#why-kytin-harness) · [What You Get in 15 Seconds](#what-you-get-in-15-seconds) · [10-Second Offline Demo](#try-it-in-10-seconds-offline) · [Install in Any Editor](#install-in-any-editor) · [`.resin` Rules](#declarative-rules-with-teeth-kytininvariantsresin) · [How It Works](#how-proof-before-disk-works) · [CI PR Gate](#block-unverified-ai-code-in-pull-requests) · [Architecture](#monorepo--three-repository-architecture)
 
 </div>
 
 ---
 
-## Why Kytin
+`CLAUDE.md`, `.cursorrules`, and `GEMINI.md` are **polite suggestions**. Five turns into a refactor, your coding agent still leaks an API key, breaks architectural boundaries, or runs a destructive shell command.
 
-`CLAUDE.md`, `.cursorrules`, and system prompts are **polite suggestions**. Under long context windows, multi-file refactors, or tool-call retries, AI coding agents routinely drift past prompt instructions—silently deleting auth guards, importing forbidden modules, introducing subtle type errors, running destructive shell commands, and mutating files before you realize anything broke.
+**Kytin Harness turns those suggestions into an unbypassable gate.** It intercepts native file writes, edits, and shell commands in **~63 ms** *before* bytes hit disk—completely offline, with zero telemetry, inside the tools you already use.
 
-**Kytin Harness replaces prompt hope with deterministic proof before disk.**
+Works out of the box with **Claude Code**, **Cursor**, **Google Antigravity**, **VS Code / VSCodium**, **Zed**, and **GitHub Actions**. No new IDE required.
 
-It sits directly between any AI coding agent and your filesystem over standard local protocols (**MCP**, **ACP v1**, **CLI**, and a native **VS Code / Open VSX extension**). Every candidate multi-file edit is staged in memory and **deterministically refused before a single byte touches disk** unless it satisfies your `.kytin/invariants.resin` rules, Z3 + Control Barrier Function safety bounds, and live compiler/LSP diagnostics—producing an offline-verifiable **Ed25519 hash-chained cryptographic receipt** for every applied change.
+```bash
+# 1. Convert existing rules from CLAUDE.md / .cursorrules / GEMINI.md
+kytin rules infer --write
 
-| What Happens Today (Prompt-Only Guardrails) | With **Kytin Harness** (`Proof before disk.`) |
-| :--- | :--- |
-| `.cursorrules` / `CLAUDE.md` rules degrade as context grows | **`.kytin/invariants.resin`** enforces hard regex, AST-import, & symbolic predicates at the write boundary |
-| AI edits hit disk immediately, leaving half-broken multi-file states | **All-or-nothing atomic staging** with pre-apply byte snapshots & 1-click reverse-order rollback |
-| Hallucinated imports & type errors appear *after* files are overwritten | **Pre-Apply Diagnostic State-Lock** blocks any patch introducing `+1` net new compiler/LSP errors |
-| Agents run arbitrary `/bin/sh -c` strings & flag escapes | **3-Tier `ShellGuard`** (`shell: false`), `realpath` worktree confinement, & signed Tier-2 confirmation tokens |
-| Parallel agents overwrite each other's working tree | **4-Lock Isolated Git Worktrees** (`.kytin/worktrees/<id>`) with zero-conflict `git merge-tree` gating |
-| Zero cryptographic proof of *what* an agent changed or *why* | **Append-only Ed25519 hash-chained audit ledger** (`GENESIS → #1 → #2`) verifiable offline in `<100ms` |
+# 2. Lock pre-write hooks onto your local coding agents
+kytin hooks install --agents all --scope local
+```
+
+---
+
+## Why Kytin Harness?
+
+Most AI guardrails fail for one of two reasons: they rely on the model remembering to behave, or they only catch mistakes after the code is already written and pushed.
+
+| Approach | Enforcement Timing | Can the Agent Ignore It? | Cloud / Code Egress |
+| :--- | :--- | :--- | :--- |
+| `CLAUDE.md` / `.cursorrules` | Prompt-time hint | Yes — drifts as context fills up | Depends on agent |
+| MCP-only guardrails | Opt-in tool call | Yes — agent calls native `Edit` / `Bash` instead | Local or cloud |
+| Cloud AI PR reviewers | Post-hoc (after push) | Runs too late; probabilistic model grading model | Sends repo off-machine |
+| **Kytin Harness (`v0.2.0`)** | **Pre-write (`PreToolUse`) + CI gate** | **No — deterministic block + self-tampering lock** | **Zero (100% local / air-gap)** |
+
+---
+
+## What You Get in 15 Seconds
+
+- **Agents can't walk around it—or turn it off.** Kytin wires directly into native `PreToolUse` and shell hooks across **Claude Code**, **Cursor** (`failClosed: true`), and **Google Antigravity**. It simulates the post-edit file in memory before allowing the write, and hard-blocks agents from editing `.kytin/invariants.resin`, receipt ledgers, `.git/hooks`, or hook configs.
+- **Smart structural rules without false alarms.** Ship built-in packs (`@kytin/zero-secrets`, `@kytin/ts-strict-safety`, `@kytin/web-security`, `@kytin/clean-layers`) to block hardcoded tokens, cross-layer imports (relative + `tsconfig.json` `paths`), and monolithic file dumps. An extension-aware lexer ignores comments cleanly without breaking URLs, template literals, or `#privateFields`.
+- **Live visibility when background agents trip a wire.** External CLI, MCP, and hook checks stream in real time to the VS Code / VSCodium sidebar—flashing the failing lock and giving you a 1-click **Open File:Line** jump to the exact blocked edit.
+- **Verifiable proof on every Pull Request.** Every certified change appends to a local, plaintext Ed25519 hash-chained receipt ledger (with signing keys encrypted at rest via `AES-256-GCM`). Enforce it in GitHub Actions with one line—no repo cloning or cloud account required:
+  ```yaml
+  - uses: johnGreetme/kytin-harness@v0.2.0
+    with:
+      verify-ledger: true
+  ```
+- **Built for air-gapped and local-GPU teams.** Zero telemetry, optional Strict Air-Gap Lock (zero outbound egress), live GPU VRAM protection so local models don't OOM your builds, and a fully auditable TypeScript harness (zero bundled `.py` or `.wasm`).
 
 ---
 
