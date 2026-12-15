@@ -14,6 +14,10 @@ on:
         description: "Package and audit target .vsix bundles without publishing"
         type: boolean
         default: false
+      release_tag:
+        description: "Optional Git release tag (e.g. v0.2.0) to attach VSIX assets onto during manual dispatch"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -27,6 +31,10 @@ jobs:
       fail-fast: true
       matrix:
         include:
+          - target: universal
+            runner: ubuntu-latest
+            archive_name: ""
+            binary_name: ""
           - target: darwin-arm64
             runner: ubuntu-latest
             archive_name: kytin-certifier-darwin-arm64.tar.gz
@@ -59,7 +67,13 @@ jobs:
           npm run build
           npm test
 
+      - name: Ensure clean resources directory for universal fallback VSIX
+        if: ${{ matrix.target == 'universal' }}
+        shell: bash
+        run: rm -rf packages/vscode-extension/resources/kytin-certifier
+
       - name: Stage compiled native kytin-certifier binary for ${{ matrix.target }}
+        if: ${{ matrix.target != 'universal' }}
         shell: bash
         env:
           RELEASE_BASE: ${{ inputs.certifier_release_url_base || vars.KYTIN_CERTIFIER_RELEASE_BASE || 'https://github.com/johnGreetme/kytin-harness/releases/download/engine-v0.3.2' }}
@@ -108,7 +122,16 @@ jobs:
       - name: Run release readiness & VSIX tree verification
         run: node scripts/verify-release-readiness.mjs
 
+      - name: Package universal fallback VSIX (~425 KB, pure Node + 6-tier sidecar discovery)
+        if: ${{ matrix.target == 'universal' }}
+        working-directory: packages/vscode-extension
+        run: >-
+          npx vsce package
+          --no-dependencies
+          --out kytin-harness-universal.vsix
+
       - name: Package platform-specific VSIX (${{ matrix.target }})
+        if: ${{ matrix.target != 'universal' }}
         working-directory: packages/vscode-extension
         run: >-
           npx vsce package
@@ -152,10 +175,17 @@ jobs:
           path: ./vsix-artifacts
           merge-multiple: true
 
-      - name: Acquire GitHub Actions OIDC token & publish target VSIXs (zero Azure DevOps PATs)
+      - name: Acquire GitHub Actions OIDC token & publish universal + target VSIXs (zero Azure DevOps PATs)
         run: |
           set -euo pipefail
+          if [ -f ./vsix-artifacts/kytin-harness-universal.vsix ]; then
+            echo "Publishing universal fallback VSIX to VS Code Marketplace via GitHub OIDC Trusted Publishing..."
+            npx vsce publish --oidc --skip-duplicate --packagePath ./vsix-artifacts/kytin-harness-universal.vsix
+          fi
           for vsix in ./vsix-artifacts/kytin-harness-*.vsix; do
+            if [ "$(basename "${vsix}")" = "kytin-harness-universal.vsix" ]; then
+              continue
+            fi
             echo "Publishing ${vsix} to VS Code Marketplace via GitHub OIDC Trusted Publishing..."
             npx vsce publish --oidc --skip-duplicate --packagePath "${vsix}"
           done
@@ -185,12 +215,19 @@ jobs:
           path: ./vsix-artifacts
           merge-multiple: true
 
-      - name: Publish target VSIXs to Open VSX Registry
+      - name: Publish universal + target VSIXs to Open VSX Registry
         env:
           OVSX_PAT: ${{ secrets.OPEN_VSX_TOKEN }}
         run: |
           set -euo pipefail
+          if [ -f ./vsix-artifacts/kytin-harness-universal.vsix ]; then
+            echo "Publishing universal fallback VSIX to Open VSX..."
+            npx --yes ovsx@latest publish ./vsix-artifacts/kytin-harness-universal.vsix --skip-duplicate -p "${OVSX_PAT}"
+          fi
           for vsix in ./vsix-artifacts/kytin-harness-*.vsix; do
+            if [ "$(basename "${vsix}")" = "kytin-harness-universal.vsix" ]; then
+              continue
+            fi
             echo "Publishing ${vsix} to Open VSX..."
             npx --yes ovsx@latest publish "${vsix}" --skip-duplicate -p "${OVSX_PAT}"
           done
@@ -198,7 +235,7 @@ jobs:
   publish-github-release:
     name: Create Public GitHub Release (VSIXs + Standalone CLI + Native Engine Binaries)
     needs: package-target-vsix
-    if: ${{ startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true }}
+    if: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '') && inputs.dry_run != true }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -243,11 +280,11 @@ jobs:
           done
           cp "./release-bundle/SHA256SUMS.txt" "./release-bundle/SHA256SUMS"
 
-      - name: Publish GitHub Release (${{ github.ref_name }})
+      - name: Publish GitHub Release (${{ inputs.release_tag || github.ref_name }})
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: "Kytin Harness ${{ github.ref_name }} — Proof before disk."
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          name: "Kytin Harness ${{ inputs.release_tag || github.ref_name }} — Proof before disk."
           make_latest: true
           files: |
             ./release-bundle/kytin-harness-*.vsix
