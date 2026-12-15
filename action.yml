@@ -1,5 +1,5 @@
 name: "Kytin Harness — Proof Before Disk CI Gate"
-description: "Deterministic .resin invariant verification, Z3 + CBF pre-patch gate, and offline Ed25519 receipt ledger audit for Pull Requests."
+description: "Deterministic .resin invariant verification, Z3 + CBF pre-patch gate & Ed25519 receipt audit for PRs."
 author: "Kytin Ltd"
 
 branding:
