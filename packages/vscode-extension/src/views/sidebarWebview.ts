@@ -41,6 +41,8 @@ export interface SidebarBlockedViolationBanner {
   readonly line: number;
   readonly rule: string;
   readonly summary: string;
+  readonly streakCount?: number;
+  readonly pivotTriggered?: boolean;
 }
 
 export interface SidebarViewModel {
@@ -56,6 +58,7 @@ export interface SidebarViewModel {
   readonly pendingApproval: SidebarContextualApproval | null;
   readonly lastBlockedViolation?: SidebarBlockedViolationBanner | null;
   readonly agentHooksEnforced?: boolean;
+  readonly proposerConfigured?: boolean;
 }
 
 export type SidebarWebviewAction =
@@ -64,6 +67,14 @@ export type SidebarWebviewAction =
   | { readonly type: 'inferRulesFromDocs' }
   | { readonly type: 'enforceAgentHooks' }
   | { readonly type: 'openViolationLocation'; readonly file: string; readonly line: number }
+  | {
+      readonly type: 'autoFixViolation';
+      readonly file: string;
+      readonly line: number;
+      readonly invariantId: string;
+      readonly rule: string;
+    }
+  | { readonly type: 'clearViolationPivot'; readonly file?: string }
   | { readonly type: 'dismissLastViolation' }
   | { readonly type: 'rollbackLastCheckpoint' }
   | { readonly type: 'verifyAuditLedger' }
@@ -102,15 +113,30 @@ export const SIDEBAR_CSS = `
 }
 .kytin-approval-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
 }
 .kytin-violation-card {
   border-color: var(--vscode-errorForeground, #d9534f);
 }
+.kytin-pivot-card {
+  border-color: var(--vscode-editorWarning-foreground, #e3b341);
+}
 .kytin-violation-title {
   color: var(--vscode-errorForeground, #d9534f);
   font-size: 12px;
+}
+.kytin-pivot-title {
+  color: var(--vscode-editorWarning-foreground, #e3b341);
+  font-size: 12px;
+}
+.kytin-btn-unconfigured {
+  opacity: 0.72;
+}
+.kytin-autofix-hint {
+  font-size: 11px;
+  margin-top: 6px;
 }
 `;
 
@@ -167,16 +193,27 @@ export function mountSidebarDom(
       nodes.push(techLine);
     }
 
-    // 2.5 Clickable Last Blocked Violation Banner (`Open File:Line`)
+    // 2.5 Clickable Last Blocked Violation / COURAGE_PIVOT Banner
     if (model.lastBlockedViolation) {
       const v = model.lastBlockedViolation;
+      const streak = typeof v.streakCount === 'number' && v.streakCount >= 1 ? v.streakCount : 1;
+      const isPivot = v.pivotTriggered === true || streak >= 2;
+      const proposerReady = model.proposerConfigured === true;
+
       const vCard = doc.createElement('section');
       vCard.classList.add('kytin-card', 'kytin-violation-card');
+      if (isPivot) {
+        vCard.classList.add('kytin-pivot-card');
+        vCard.setAttribute('data-courage-pivot', 'true');
+      }
       vCard.setAttribute('data-blocked-violation', v.invariantId);
+      vCard.setAttribute('data-streak-count', String(streak));
 
       const vTitle = doc.createElement('strong');
-      vTitle.classList.add('kytin-violation-title');
-      vTitle.textContent = `✕ Blocked [${v.invariantId}]`;
+      vTitle.classList.add(isPivot ? 'kytin-pivot-title' : 'kytin-violation-title');
+      vTitle.textContent = isPivot
+        ? `⚠ COURAGE PIVOT • ${streak}× Blocked [${v.invariantId}]`
+        : `✕ Blocked [${v.invariantId}]`;
       vCard.appendChild(vTitle);
 
       const vRule = doc.createElement('p');
@@ -199,6 +236,50 @@ export function mountSidebarDom(
         vActions.appendChild(jumpBtn);
       }
 
+      const autoFixBtn = doc.createElement('button');
+      autoFixBtn.setAttribute('type', 'button');
+      if (proposerReady) {
+        autoFixBtn.classList.add('kytin-btn');
+        autoFixBtn.setAttribute('data-action', 'autoFixViolation');
+        autoFixBtn.setAttribute(
+          'title',
+          'Run a checkpointed, scoped Kytin BDI repair on this blocked rule violation',
+        );
+        autoFixBtn.textContent = 'Auto-Fix with Kytin BDI';
+        autoFixBtn.addEventListener('click', () =>
+          sendAction({
+            type: 'autoFixViolation',
+            file: v.file,
+            line: v.line,
+            invariantId: v.invariantId,
+            rule: v.rule,
+          }),
+        );
+      } else {
+        autoFixBtn.classList.add('kytin-btn', 'kytin-btn-secondary', 'kytin-btn-unconfigured');
+        autoFixBtn.setAttribute('data-action', 'autoFixSetupRequired');
+        autoFixBtn.setAttribute('aria-disabled', 'true');
+        autoFixBtn.setAttribute(
+          'title',
+          'Connect a local model or BYOK key in Settings to enable Auto-Fix',
+        );
+        autoFixBtn.textContent = 'Auto-Fix with Kytin BDI';
+        autoFixBtn.addEventListener('click', () => sendAction({ type: 'openSettings' }));
+      }
+      vActions.appendChild(autoFixBtn);
+
+      if (isPivot) {
+        const clearPivotBtn = doc.createElement('button');
+        clearPivotBtn.setAttribute('type', 'button');
+        clearPivotBtn.classList.add('kytin-btn', 'kytin-btn-secondary');
+        clearPivotBtn.setAttribute('data-action', 'clearViolationPivot');
+        clearPivotBtn.textContent = 'Clear Pivot';
+        clearPivotBtn.addEventListener('click', () =>
+          sendAction({ type: 'clearViolationPivot', ...(v.file ? { file: v.file } : {}) }),
+        );
+        vActions.appendChild(clearPivotBtn);
+      }
+
       const dismissBtn = doc.createElement('button');
       dismissBtn.setAttribute('type', 'button');
       dismissBtn.classList.add('kytin-btn', 'kytin-btn-secondary');
@@ -208,6 +289,16 @@ export function mountSidebarDom(
       vActions.appendChild(dismissBtn);
 
       vCard.appendChild(vActions);
+
+      if (!proposerReady) {
+        const setupHint = doc.createElement('p');
+        setupHint.classList.add('kytin-muted', 'kytin-autofix-hint');
+        setupHint.setAttribute('data-autofix-setup-hint', 'true');
+        setupHint.textContent =
+          'Connect a local model or BYOK key in Settings to enable Auto-Fix';
+        vCard.appendChild(setupHint);
+      }
+
       nodes.push(vCard);
     }
 

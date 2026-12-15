@@ -17,7 +17,9 @@ import {
   buildManifestDiff,
   classifyShellCommand,
   computeManifestSha256,
+  computeResinRuleFingerprint,
   evaluateResinPredicates,
+  getSharedBeliefStatus,
   GuardedShellExecutor,
   KytinCheckpointService,
   KytinEngineClient,
@@ -30,6 +32,8 @@ import {
   KytinWriteGateInterceptor,
   NodeKytinFs,
   parseResinFile,
+  recordSharedFalsification,
+  recordSharedResolution,
   renderManifestUnifiedDiff,
   resolveWorkspacePath,
   sanitizeResinIdentifier,
@@ -68,7 +72,7 @@ import {
 
 export const KYTIN_MCP_DEFAULT_PROTOCOL_VERSION = '2026-07-28';
 export const KYTIN_MCP_SERVER_NAME = 'kytin-harness';
-export const KYTIN_MCP_SERVER_VERSION = '0.2.1';
+export const KYTIN_MCP_SERVER_VERSION = '0.3.0';
 
 export interface McpToolDefinition {
   readonly name: string;
@@ -295,6 +299,25 @@ export const KYTIN_MCP_TOOLS: readonly McpToolDefinition[] = [
       },
     },
   },
+  {
+    name: 'kytin_bdi_status',
+    description:
+      'Read-only cognitive BDI supervisor status: returns active .kytin/invariants.resin Certified U rules, active falsified core streaks (COURAGE_PIVOT loop detection), non-expired repo-wide PTSDAnchor failure traps, and recommended G(pi) next policy (EPISTEMIC_PROBE | SYMBOLIC_REVISE | COURAGE_PIVOT).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspaceRoot: {
+          type: 'string',
+          description: 'Target workspace root directory.',
+        },
+        targetFiles: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional workspace-relative file paths to prioritize PTSDAnchor lookups.',
+        },
+      },
+    },
+  },
 ];
 
 export const KYTIN_MCP_RESOURCES = [
@@ -320,6 +343,13 @@ export const KYTIN_MCP_RESOURCES = [
     uri: 'kytin://session/latest',
     name: 'Latest BDI Verification Session',
     description: 'Read-only metadata and summary of the latest persisted .kytin/sessions/ state.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'kytin://workspace/bdi-status',
+    name: 'Workspace Cognitive BDI & COURAGE_PIVOT Status',
+    description:
+      'Read-only snapshot of Certified U rules, shared falsification streaks, PTSDAnchor traps, and G(pi) steering directive.',
     mimeType: 'application/json',
   },
 ] as const;
@@ -549,6 +579,8 @@ export class KytinMcpServer {
           return await this._toolVerifyLedger(args);
         case 'kytin_vram_sleep':
           return await this._toolVramSleep(args);
+        case 'kytin_bdi_status':
+          return await this._toolBdiStatus(args);
         default:
           throw new JsonRpcError(JSON_RPC_METHOD_NOT_FOUND, `Unknown tool "${toolName}".`);
       }
@@ -648,11 +680,37 @@ export class KytinMcpServer {
 
     if (hardViolations.length > 0) {
       const firstV = hardViolations[0]!;
+      const matchedBlock = hardBlocks.find((b) => b.id === firstV.invariantId);
+      let streakCount = 1;
+      let pivotTriggered = false;
+      let steeringDirective: string | undefined;
+      try {
+        const recorded = recordSharedFalsification(workspaceRoot, {
+          source: 'mcp',
+          agent: 'mcp-client',
+          invariantId: firstV.invariantId,
+          file: firstV.filePath,
+          line: firstV.line,
+          predicateKind: firstV.predicateKind,
+          rule: firstV.rule,
+          matchedText: firstV.matchedText,
+          ...(matchedBlock ? { ruleFingerprint: computeResinRuleFingerprint(matchedBlock) } : {}),
+        });
+        streakCount = recorded.streakCount;
+        pivotTriggered = recorded.pivotTriggered;
+        steeringDirective = recorded.directive;
+      } catch {
+        // Non-fatal shared belief ring write failure
+      }
+
       appendKytinLiveEvent(workspaceRoot, {
         source: 'mcp',
+        eventKind: pivotTriggered ? 'courage_pivot' : 'violation',
         engineState: 'blocked',
         failingJaw: 1,
-        summary: `MCP blocked [${firstV.invariantId}] at ${firstV.filePath}:${firstV.line}`,
+        summary: pivotTriggered
+          ? `COURAGE PIVOT (${streakCount}x) [${firstV.invariantId}] at ${firstV.filePath}:${firstV.line}`
+          : `MCP blocked [${firstV.invariantId}] at ${firstV.filePath}:${firstV.line}`,
         violation: {
           invariantId: firstV.invariantId,
           file: firstV.filePath,
@@ -660,6 +718,8 @@ export class KytinMcpServer {
           rule: firstV.rule,
           predicateKind: firstV.predicateKind,
           matchedText: firstV.matchedText,
+          streakCount,
+          pivotTriggered,
         },
       });
       return makeToolResult(
@@ -669,6 +729,9 @@ export class KytinMcpServer {
           manifest_sha256: manifestSha256,
           core_hash: null,
           v_score: null,
+          streakCount,
+          pivotTriggered,
+          ...(steeringDirective ? { steeringDirective } : {}),
           hardPredicateViolations: hardViolations,
           diffPreviews,
           certificationHandle: null,
@@ -915,6 +978,19 @@ export class KytinMcpServer {
         gPiAction: 'SANDBOX_COMMIT',
       },
     );
+
+    for (const rel of applied.affectedPaths) {
+      try {
+        recordSharedResolution(workspaceRoot, {
+          file: rel,
+          source: 'mcp',
+          agent: 'mcp-client',
+          summary: `MCP certified manifest commit (${applied.receiptId}) resolved belief streaks on ${rel}`,
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
 
     return makeToolResult({
       applied: true,
@@ -1373,6 +1449,51 @@ export class KytinMcpServer {
   }
 
   // -------------------------------------------------------------------------
+  // Tool 11: `kytin_bdi_status`
+  // -------------------------------------------------------------------------
+
+  private _buildBdiStatusPayload(
+    workspaceRoot: string,
+    targetFiles?: readonly string[],
+  ): Record<string, unknown> {
+    const resinPath = path.join(workspaceRoot, '.kytin', 'invariants.resin');
+    const resinSource = fs.existsSync(resinPath) ? fs.readFileSync(resinPath, 'utf8') : '';
+    const parsedResin = parseResinFile(resinSource, { expandIncludes: true });
+    const activeRules = parsedResin.blocks.filter((b) => !b.deprecated);
+
+    const shared = getSharedBeliefStatus(workspaceRoot, {
+      ...(targetFiles && targetFiles.length > 0 ? { targetFiles } : {}),
+      resinBlocks: activeRules,
+    });
+
+    return {
+      workspaceRoot,
+      certifiedRulesCount: activeRules.length,
+      certifiedRules: activeRules.map((b) => ({
+        id: b.id,
+        severity: b.severity,
+        scope: b.scope,
+        rule: b.rule,
+      })),
+      activeStreaks: shared.activeStreaks,
+      ptsdAnchors: shared.ptsdAnchors,
+      maxStreakCount: shared.maxStreakCount,
+      pivotActive: shared.pivotActive,
+      hardImpasseActive: shared.hardImpasseActive,
+      recommendedPolicy: shared.recommendedPolicy,
+      steeringDirective: shared.steeringDirective,
+    };
+  }
+
+  private async _toolBdiStatus(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const workspaceRoot = this._resolveWorkspaceRoot(args['workspaceRoot']);
+    const targetFiles = Array.isArray(args['targetFiles'])
+      ? args['targetFiles'].filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+      : undefined;
+    return makeToolResult(this._buildBdiStatusPayload(workspaceRoot, targetFiles));
+  }
+
+  // -------------------------------------------------------------------------
   // MCP Read-Only Resources (`kytin://...`)
   // -------------------------------------------------------------------------
 
@@ -1409,6 +1530,8 @@ export class KytinMcpServer {
         latestSession: latest,
         totalSessions: summaries.length,
       };
+    } else if (uri === 'kytin://workspace/bdi-status') {
+      payload = this._buildBdiStatusPayload(this._defaultWorkspaceRoot);
     } else {
       throw new JsonRpcError(JSON_RPC_INVALID_PARAMS, `Unknown Kytin MCP resource URI "${uri}".`);
     }

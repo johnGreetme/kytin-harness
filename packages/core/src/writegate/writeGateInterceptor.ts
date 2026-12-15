@@ -18,6 +18,7 @@
 
 import type { PatchManifest } from '../common/diffHunks.js';
 import { appendKytinLiveEvent } from '../common/liveEventBus.js';
+import { recordSharedResolution } from '../common/sharedBeliefBus.js';
 import {
   NodeKytinFs,
   WorkspaceConfinementError,
@@ -1009,8 +1010,20 @@ export class KytinWriteGateInterceptor implements IDisposable {
     }
 
     if (this._fs instanceof NodeKytinFs) {
+      for (const rel of affectedPaths) {
+        try {
+          recordSharedResolution(normRoot, {
+            file: rel,
+            source: 'extension',
+            summary: `Certified WriteGate commit (${receipt.receipt_id}) resolved active belief streaks on ${rel}`,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
       appendKytinLiveEvent(normRoot, {
         source: 'extension',
+        eventKind: 'resolution',
         engineState: 'certified',
         summary: `Verified & saved ${affectedPaths.length} file(s) (${receipt.receipt_id})`,
         receiptId: receipt.receipt_id,

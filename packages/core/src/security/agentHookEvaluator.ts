@@ -29,6 +29,12 @@ import {
 } from '../common/fs.js';
 import { appendKytinLiveEvent } from '../common/liveEventBus.js';
 import {
+  buildCouragePivotDirective,
+  computeResinRuleFingerprint,
+  recordSharedFalsification,
+  recordSharedResolution,
+} from '../common/sharedBeliefBus.js';
+import {
   evaluateResinPredicates,
   parseResinFile,
   type ResinPredicateViolation,
@@ -47,16 +53,23 @@ export interface AgentHookEvaluationResult {
   readonly exitCode: 0;
   readonly violation?: ResinPredicateViolation | null;
   readonly governanceBlocked?: boolean;
+  readonly streakCount?: number;
+  readonly pivotTriggered?: boolean;
+  readonly hardImpasse?: boolean;
 }
 
 export interface EvaluateAgentHookOptions {
   readonly agent?: HookAgentFlavor | 'auto';
   readonly workspaceRoot?: string;
   readonly emitLiveEvents?: boolean;
+  readonly recordSharedBeliefs?: boolean;
 }
 
 const PROTECTED_GOVERNANCE_EXACT_PATHS = new Set([
   '.kytin/invariants.resin',
+  '.kytin/runtime/shared-beliefs.jsonl',
+  '.kytin/runtime/ptsd-anchors.jsonl',
+  '.kytin/runtime/live-events.jsonl',
   '.agents/hooks.json',
   '.agent/hooks.json',
   '_agents/hooks.json',
@@ -68,6 +81,7 @@ const PROTECTED_GOVERNANCE_EXACT_PATHS = new Set([
 
 const PROTECTED_GOVERNANCE_PREFIXES = [
   '.kytin/receipts/',
+  '.kytin/runtime/',
   '.git/',
 ] as const;
 
@@ -75,6 +89,8 @@ const PROTECTED_SHELL_GOVERNANCE_PATTERNS: readonly RegExp[] = [
   /(?:^|[\s"'`=/])\.kytin\/invariants\.resin\b/,
   /(?:^|[\s"'`=/])\.kytin\/[^/\s"'`]*\.resin\b/,
   /(?:^|[\s"'`=/])\.kytin\/receipts(?:\/|\b)/,
+  /(?:^|[\s"'`=/])\.kytin\/runtime(?:\/|\b)/,
+  /(?:^|[\s"'`=/])\.kytin(?=\s|$|["'`])/,
   /(?:^|[\s"'`=/])\.git\/hooks(?:\/|\b)/,
   /(?:^|[\s"'`=/])\.git\/info\/exclude\b/,
   /(?:^|[\s"'`=/])\.agents?\/hooks\.json\b/,
@@ -84,8 +100,8 @@ const PROTECTED_SHELL_GOVERNANCE_PATTERNS: readonly RegExp[] = [
 ];
 
 /**
- * Returns `true` when `relPath` targets a protected governance or cryptographic
- * audit artifact that coding agents must never modify or delete autonomously.
+ * Returns `true` when `relPath` targets a protected governance, runtime belief ledger,
+ * or cryptographic audit artifact that coding agents must never modify or delete autonomously.
  */
 export function isProtectedGovernancePath(relPath: string): boolean {
   const clean = normalizePosixPath(relPath).replace(/^\/+/, '').replace(/\/+$/, '');
@@ -95,7 +111,12 @@ export function isProtectedGovernancePath(relPath: string): boolean {
   if (PROTECTED_GOVERNANCE_EXACT_PATHS.has(clean)) {
     return true;
   }
-  if (clean === '.kytin/receipts' || clean === '.git') {
+  if (
+    clean === '.kytin' ||
+    clean === '.kytin/receipts' ||
+    clean === '.kytin/runtime' ||
+    clean === '.git'
+  ) {
     return true;
   }
   if (clean.startsWith('.kytin/') && clean.endsWith('.resin')) {
@@ -114,8 +135,17 @@ function detectShellGovernanceTampering(commandLine: string): string | null {
   if (!trimmed) {
     return null;
   }
-  // Allow read-only `kytin verify-ledger` / `kytin rules check` / `kytin doctor`
-  if (/^(?:npx\s+(?:--yes\s+)?@kytin\/cli\s+|kytin\s+)(?:verify-ledger|rules\s+check|doctor)\b/.test(trimmed)) {
+  // Hard-block any agent attempt to clear its own COURAGE_PIVOT streak regardless of wrapper
+  if (/\bbdi\s+clear-pivot\b/i.test(trimmed)) {
+    return 'bdi clear-pivot';
+  }
+  // Allow read-only `kytin verify-ledger` / `kytin rules check` / `kytin doctor` / `kytin bdi status`
+  if (
+    !/[>|;&`$()]/.test(trimmed) &&
+    /^(?:npx\s+(?:--yes\s+)?(?:@kytin\/cli|kytin)\s+|node\s+\S*kytin(?:-cli\.mjs|\/dist\/bin\.js)\s+|kytin\s+)(?:verify-ledger|rules\s+check|doctor|bdi\s+status)\b/.test(
+      trimmed,
+    )
+  ) {
     return null;
   }
   for (const re of PROTECTED_SHELL_GOVERNANCE_PATTERNS) {
@@ -160,10 +190,17 @@ export function detectHookAgentFlavor(
   return 'claude';
 }
 
+interface AgentStdoutFormattingExtras {
+  readonly additionalContext?: string;
+  readonly userMessage?: string;
+  readonly agentMessage?: string;
+}
+
 function formatAgentStdoutJson(
   agent: HookAgentFlavor,
   decision: NormalizedHookDecision,
   reason?: string,
+  extras?: AgentStdoutFormattingExtras,
 ): Record<string, unknown> {
   if (agent === 'antigravity') {
     return {
@@ -178,8 +215,8 @@ function formatAgentStdoutJson(
       permission: cursorPerm,
       ...(reason
         ? {
-            user_message: reason,
-            agent_message: reason,
+            user_message: extras?.userMessage ?? reason,
+            agent_message: extras?.agentMessage ?? reason,
           }
         : {}),
     };
@@ -192,6 +229,7 @@ function formatAgentStdoutJson(
       hookEventName: 'PreToolUse',
       permissionDecision: claudeDecision,
       ...(reason ? { permissionDecisionReason: reason } : {}),
+      ...(extras?.additionalContext ? { additionalContext: extras.additionalContext } : {}),
     },
   };
 }
@@ -474,6 +512,7 @@ export function evaluateAgentPreToolUse(
   const agent = detectHookAgentFlavor(payload, options.agent);
   const workspaceRoot = resolvePayloadWorkspaceRoot(payload, options.workspaceRoot);
   const emitEvents = options.emitLiveEvents !== false;
+  const trackSharedBeliefs = options.recordSharedBeliefs ?? emitEvents;
 
   const makeResult = (
     decision: NormalizedHookDecision,
@@ -481,15 +520,22 @@ export function evaluateAgentPreToolUse(
     extra?: {
       readonly violation?: ResinPredicateViolation | null;
       readonly governanceBlocked?: boolean;
+      readonly streakCount?: number;
+      readonly pivotTriggered?: boolean;
+      readonly hardImpasse?: boolean;
+      readonly stdoutExtras?: AgentStdoutFormattingExtras;
     },
   ): AgentHookEvaluationResult => ({
     agent,
     decision,
     ...(reason ? { reason } : {}),
-    stdoutJson: formatAgentStdoutJson(agent, decision, reason),
+    stdoutJson: formatAgentStdoutJson(agent, decision, reason, extra?.stdoutExtras),
     exitCode: 0,
     ...(extra?.violation ? { violation: extra.violation } : {}),
     ...(extra?.governanceBlocked ? { governanceBlocked: true } : {}),
+    ...(typeof extra?.streakCount === 'number' ? { streakCount: extra.streakCount } : {}),
+    ...(typeof extra?.pivotTriggered === 'boolean' ? { pivotTriggered: extra.pivotTriggered } : {}),
+    ...(typeof extra?.hardImpasse === 'boolean' ? { hardImpasse: extra.hardImpasse } : {}),
   });
 
   const action = extractNormalizedToolAction(agent, payload);
@@ -667,30 +713,111 @@ export function evaluateAgentPreToolUse(
 
   if (violations.length > 0) {
     const v = violations[0]!;
-    const reason = `Kytin WriteGate blocked edit before disk: [${v.invariantId}] at ${v.filePath}:${v.line} — ${v.predicateKind} (${v.matchedText}) violated rule "${v.rule}". Update your edit to satisfy .kytin/invariants.resin.`;
-    if (emitEvents) {
-      appendKytinLiveEvent(workspaceRoot, {
-        source: 'hook',
-        agent,
-        engineState: 'blocked',
-        failingJaw: 1,
-        summary: `Blocked [${v.invariantId}] at ${v.filePath}:${v.line}`,
-        violation: {
+    const matchedBlock = hardBlocks.find((b) => b.id === v.invariantId);
+    let streakCount = 1;
+    let pivotTriggered = false;
+    let hardImpasse = false;
+    let reason = buildCouragePivotDirective({
+      streakCount: 1,
+      invariantId: v.invariantId,
+      file: v.filePath,
+      line: v.line,
+      predicateKind: v.predicateKind,
+      rule: v.rule,
+      matchedText: v.matchedText,
+    });
+
+    // Fail-closed bus isolation: even if shared-beliefs.jsonl is corrupted or mid-rotation,
+    // degrade gracefully to streak = 1 and still return a valid JSON deny (exit 0).
+    if (trackSharedBeliefs) {
+      try {
+        const ruleFp = matchedBlock ? computeResinRuleFingerprint(matchedBlock) : undefined;
+        const recorded = recordSharedFalsification(workspaceRoot, {
+          source: 'hook',
+          agent,
           invariantId: v.invariantId,
           file: v.filePath,
           line: v.line,
-          rule: v.rule,
           predicateKind: v.predicateKind,
+          rule: v.rule,
           matchedText: v.matchedText,
-        },
-      });
+          ...(ruleFp ? { ruleFingerprint: ruleFp } : {}),
+        });
+        streakCount = recorded.streakCount;
+        pivotTriggered = recorded.pivotTriggered;
+        hardImpasse = recorded.hardImpasse;
+        reason = recorded.directive;
+      } catch {
+        streakCount = 1;
+        pivotTriggered = false;
+        hardImpasse = false;
+      }
     }
-    return makeResult('deny', reason, { violation: v });
+
+    if (emitEvents) {
+      try {
+        appendKytinLiveEvent(workspaceRoot, {
+          source: 'hook',
+          eventKind: pivotTriggered ? 'courage_pivot' : 'violation',
+          agent,
+          engineState: 'blocked',
+          failingJaw: 1,
+          summary: hardImpasse
+            ? `COURAGE PIVOT IMPASSE (${streakCount}x) [${v.invariantId}] at ${v.filePath}:${v.line}`
+            : pivotTriggered
+              ? `COURAGE PIVOT (${streakCount}x) [${v.invariantId}] at ${v.filePath}:${v.line}`
+              : `Blocked [${v.invariantId}] at ${v.filePath}:${v.line}`,
+          violation: {
+            invariantId: v.invariantId,
+            file: v.filePath,
+            line: v.line,
+            rule: v.rule,
+            predicateKind: v.predicateKind,
+            matchedText: v.matchedText,
+            streakCount,
+            pivotTriggered,
+          },
+        });
+      } catch {
+        // Never allow live event telemetry failure to disrupt fail-closed JSON deny
+      }
+    }
+
+    const conciseCursorUserMsg = pivotTriggered
+      ? `Kytin COURAGE_PIVOT (${streakCount}x): Blocked [${v.invariantId}] at ${v.filePath}:${v.line}`
+      : `Kytin WriteGate: Blocked [${v.invariantId}] at ${v.filePath}:${v.line}`;
+
+    return makeResult('deny', reason, {
+      violation: v,
+      streakCount,
+      pivotTriggered,
+      hardImpasse,
+      stdoutExtras: {
+        ...(pivotTriggered ? { additionalContext: reason } : {}),
+        userMessage: conciseCursorUserMsg,
+        agentMessage: reason,
+      },
+    });
+  }
+
+  // Deadlock-free recovery: clean edit with 0 .resin violations clears any active streak
+  if (trackSharedBeliefs) {
+    try {
+      recordSharedResolution(workspaceRoot, {
+        file: relTarget,
+        source: 'hook',
+        agent,
+        summary: `Clean pre-write edit on ${relTarget} resolved active belief streak`,
+      });
+    } catch {
+      // Ignore resolution ring errors on clean edits
+    }
   }
 
   if (emitEvents) {
     appendKytinLiveEvent(workspaceRoot, {
       source: 'hook',
+      eventKind: 'resolution',
       agent,
       engineState: 'certified',
       summary: `Verified pre-write rules on ${relTarget}`,

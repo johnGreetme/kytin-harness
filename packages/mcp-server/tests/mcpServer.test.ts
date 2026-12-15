@@ -300,7 +300,8 @@ test('MCP E2E (in-memory, stdio, & 127.0.0.1 Streamable HTTP): certify_patch -> 
     assert.equal(initRes.serverInfo.name, 'kytin-harness');
 
     const toolsList = await pair.client.sendRequest<{ tools: Array<{ name: string }> }>('tools/list');
-    assert.equal(toolsList.tools.length, 10);
+    assert.equal(toolsList.tools.length, 11);
+    assert.ok(toolsList.tools.some((t) => t.name === 'kytin_bdi_status'));
 
     // 2. Lock a .resin rule via `kytin_rules_lock`
     const lockRes = await pair.client.sendRequest<McpToolCallResult>('tools/call', {
@@ -329,6 +330,29 @@ test('MCP E2E (in-memory, stdio, & 127.0.0.1 Streamable HTTP): certify_patch -> 
     assert.equal(badCert.isError, true);
     assert.equal(badCert.structuredContent['verdict'], 'UNSAT');
     assert.equal(badCert.structuredContent['certificationHandle'], null);
+    assert.equal(badCert.structuredContent['streakCount'], 1);
+
+    // Second consecutive MCP rule violation escalates to COURAGE_PIVOT (`streakCount: 2`, `pivotTriggered: true`)
+    const badCert2 = await pair.client.sendRequest<McpToolCallResult>('tools/call', {
+      name: 'kytin_certify_patch',
+      arguments: {
+        manifest: {
+          version: 1,
+          operations: [{ op: 'modify', path: 'src/bank.ts', content: 'export const y = eval("2");\n' }],
+        },
+      },
+    });
+    assert.equal(badCert2.isError, true);
+    assert.equal(badCert2.structuredContent['streakCount'], 2);
+    assert.equal(badCert2.structuredContent['pivotTriggered'], true);
+
+    const bdiStatusPivot = await pair.client.sendRequest<McpToolCallResult>('tools/call', {
+      name: 'kytin_bdi_status',
+      arguments: {},
+    });
+    assert.equal(bdiStatusPivot.isError, undefined);
+    assert.equal(bdiStatusPivot.structuredContent['pivotActive'], true);
+    assert.equal(bdiStatusPivot.structuredContent['recommendedPolicy'], 'COURAGE_PIVOT');
 
     // 4. `kytin_certify_patch` approves valid patch and returns stateless Ed25519 `certificationHandle`
     const validManifest = {
@@ -445,9 +469,10 @@ test('MCP E2E (in-memory, stdio, & 127.0.0.1 Streamable HTTP): certify_patch -> 
     assert.equal(acceptedTier2.structuredContent['executed'], true);
     assert.equal(fs.existsSync(path.join(workspaceRoot, 'src', 'approved_dir')), true);
 
-    // 10. Read all 4 MCP resources (`kytin://rules`, `kytin://ledger/status`, `kytin://hardware/vram`, `kytin://session/latest`)
+    // 10. Read all 5 MCP resources (`kytin://rules`, `kytin://ledger/status`, `kytin://hardware/vram`, `kytin://session/latest`, `kytin://workspace/bdi-status`)
     const resList = await pair.client.sendRequest<{ resources: Array<{ uri: string }> }>('resources/list');
-    assert.equal(resList.resources.length, 4);
+    assert.equal(resList.resources.length, 5);
+    assert.ok(resList.resources.some((r) => r.uri === 'kytin://workspace/bdi-status'));
     for (const r of resList.resources) {
       const readRes = await pair.client.sendRequest<{ contents: Array<{ text: string }> }>(
         'resources/read',

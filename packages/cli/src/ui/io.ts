@@ -197,6 +197,7 @@ const BOOLEAN_FLAGS = new Set([
   'no-color',
   'write',
   'no-live-events',
+  'worktree',
 ]);
 
 export function parseCliArgv(argv: readonly string[]): ParsedCliArgs {

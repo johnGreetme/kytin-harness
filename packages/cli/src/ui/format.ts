@@ -14,7 +14,7 @@ import {
   type WriteGateReceipt,
 } from '@kytin/core';
 
-export const KYTIN_CLI_VERSION = '0.2.1';
+export const KYTIN_CLI_VERSION = '0.3.0';
 export const KYTIN_HERO_SLOGAN = 'Proof before disk.';
 export const KYTIN_HERO_SUBHEADING =
   'Deterministic verification for AI coding agents—in any editor.';
@@ -74,6 +74,8 @@ export function renderCliHelp(colorEnabled: boolean): string {
     '  kytin rules add <pack>        Add @kytin/zero-secrets | ts-strict-safety | web-security | clean-layers',
     '  kytin hooks install|uninstall Enforce PreToolUse agent hooks (--agents all --scope local|project)',
     '  kytin hook-eval               Fast PreToolUse stdin/stdout evaluator (--agent antigravity|claude|cursor)',
+    '  kytin bdi status|clear-pivot  Inspect shared belief streaks, PTSD traps & clear COURAGE_PIVOT locks',
+    '  kytin fix                     Auto-fix latest blocked .resin violation with Kytin BDI (--worktree)',
     '  kytin worktree launch|list|merge|stop  Manage isolated parallel Git worktrees',
     '  kytin rollback [receiptId]    1-click rollback of a verified checkpoint',
     '  kytin verify-ledger           Offline Ed25519 signature & hash-chain audit verifier',

@@ -7,6 +7,10 @@
 import path from 'node:path';
 import { runAcpAgentCli } from '@kytin/acp-agent';
 import { runMcpServerCli } from '@kytin/mcp-server';
+import {
+  runBdiCommand,
+  runFixCommand,
+} from './commands/bdiSteering.js';
 import { runChatReplCommand } from './commands/chatRepl.js';
 import { runCiGateCommand } from './commands/ciGate.js';
 import { runDemoCommand, runHooksCommand } from './commands/demoAndHooks.js';
@@ -40,6 +44,7 @@ import {
 } from './ui/io.js';
 
 export * from './commands/agentHooks.js';
+export * from './commands/bdiSteering.js';
 export * from './commands/chatRepl.js';
 export * from './commands/ciGate.js';
 export * from './commands/demoAndHooks.js';
@@ -96,7 +101,14 @@ export async function runKytinCli(
         return await runChatReplCommand(parsed, services, overrides);
 
       case 'init':
+      case 'setup':
         return await runInitWizardCommand(parsed, services, overrides);
+
+      case 'bdi':
+        return await runBdiCommand(parsed, services);
+
+      case 'fix':
+        return await runFixCommand(parsed, services, overrides);
 
       case 'rules':
         return await runRulesCommand(parsed, services, overrides);

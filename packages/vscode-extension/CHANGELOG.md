@@ -2,6 +2,16 @@
 
 All notable changes to the **Kytin Harness** extension are documented in this file.
 
+## [0.3.0] - 2026-12-15
+
+### Added
+
+- **Zero-Crypto Shared Workspace Belief Ring & 3-Strike `COURAGE_PIVOT` Hooks:** `.kytin/runtime/shared-beliefs.jsonl` (`O_APPEND` + `128 KB` atomic rotation, zero `node:crypto` on the ~63 ms `hook-eval` hot path) and expiring 14-day `.kytin/runtime/ptsd-anchors.jsonl` memory (pruned automatically on TTL expiry, `.resin` rule edits/deletions via FNV-1a `ruleFingerprint`, or deleted files). External agents (Claude Code, Cursor, Google Antigravity) escalate from Strike 1 deterministic `deny` to Strike 2 coaching directive (`additionalContext` / `agent_message`) and Strike 3+ hard `COURAGE_PIVOT` impasse, with deadlock-free streak recovery on clean edits.
+- **Directory-Level Runtime Self-Tampering Lock:** Protects `.kytin/runtime/**` against file writes, `rm -rf .kytin/runtime`, redirections, and autonomous `kytin bdi clear-pivot` invocations while permitting read-only `kytin bdi status`.
+- **Hybrid Surgical `search`/`replace` Hunks & Provider-Native Structured Outputs:** `draft_patch` now supports CRLF-safe surgical `edits: [{ search, replace, replaceAll? }]` with ~15-line nearest-context mismatch feedback alongside full-file `content`; `ProposerRelay` enforces native schemas (`reasoning` ordered before `toolCall`) across Gemini (`responseSchema`), Claude (`tool_use` + extended-thinking `auto` fallback), and OpenAI/Grok/vLLM/llama-server (`json_schema` + HTTP `400` `json_object` fallback) with top-5 scoped `PTSDAnchor` hydration.
+- **Cross-Harness BDI Steering (`kytin_bdi_status` & `kytin bdi`):** Added read-only `kytin_bdi_status` MCP tool, `kytin://workspace/bdi-status` resource, and `kytin bdi status` / `kytin bdi clear-pivot` CLI commands.
+- **`kytin fix` & 1-Click Tri-Lock Sidebar `"Auto-Fix with Kytin BDI"`:** Added `COURAGE PIVOT • Nx Blocked` sidebar violation cards with provider-readiness guidance, automatic dirty-tree `CheckpointService` snapshots, 1-click **`Auto-Fix with Kytin BDI`** (`kytin.autoFixLastViolation`), and **`Clear Pivot`**.
+
 ## [0.2.1] - 2026-12-15
 
 ### Fixed

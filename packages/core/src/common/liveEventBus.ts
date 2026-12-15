@@ -59,7 +59,9 @@ export type KytinLiveEngineState =
   | 'vram_sleep'
   | 'air_gap_locked';
 
-export type KytinLiveEventSource = 'hook' | 'mcp' | 'cli' | 'extension';
+export type KytinLiveEventSource = 'hook' | 'mcp' | 'cli' | 'extension' | 'bdi';
+
+export type KytinLiveEventKind = 'status' | 'violation' | 'courage_pivot' | 'resolution';
 
 export interface KytinLiveEventViolation {
   readonly invariantId: string;
@@ -69,11 +71,14 @@ export interface KytinLiveEventViolation {
   readonly rule: string;
   readonly predicateKind?: string;
   readonly matchedText?: string;
+  readonly streakCount?: number;
+  readonly pivotTriggered?: boolean;
 }
 
 export interface KytinLiveEvent {
   readonly timestamp: string;
   readonly source: KytinLiveEventSource;
+  readonly eventKind?: KytinLiveEventKind;
   readonly agent?: string | null;
   readonly engineState: KytinLiveEngineState;
   readonly failingJaw?: 1 | 2 | 3;
@@ -116,12 +121,21 @@ function sanitizeLiveEvent(input: KytinLiveEventInput): KytinLiveEvent {
         ...(input.violation.matchedText
           ? { matchedText: sanitizeLiveString(input.violation.matchedText, 120) }
           : {}),
+        ...(typeof input.violation.streakCount === 'number' &&
+        Number.isFinite(input.violation.streakCount) &&
+        input.violation.streakCount >= 1
+          ? { streakCount: Math.floor(input.violation.streakCount) }
+          : {}),
+        ...(typeof input.violation.pivotTriggered === 'boolean'
+          ? { pivotTriggered: input.violation.pivotTriggered }
+          : {}),
       }
     : null;
 
   return {
     timestamp: input.timestamp ?? new Date().toISOString(),
     source: input.source,
+    ...(input.eventKind ? { eventKind: input.eventKind } : {}),
     ...(input.agent ? { agent: sanitizeLiveString(input.agent, 48) } : {}),
     engineState: input.engineState,
     ...(input.failingJaw ? { failingJaw: input.failingJaw } : {}),

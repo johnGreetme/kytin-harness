@@ -60,7 +60,7 @@ import {
 
 export const KYTIN_ACP_PROTOCOL_VERSION = 1;
 export const KYTIN_ACP_AGENT_NAME = 'kytin-harness';
-export const KYTIN_ACP_AGENT_VERSION = '0.2.1';
+export const KYTIN_ACP_AGENT_VERSION = '0.3.0';
 export const KYTIN_ACP_HERO_DESCRIPTION =
   'Proof before disk. Deterministic verification for AI coding agents—in any editor.';
 

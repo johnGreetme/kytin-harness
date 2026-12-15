@@ -49,18 +49,18 @@ Most AI guardrails fail for one of two reasons: they rely on the model rememberi
 | `CLAUDE.md` / `.cursorrules` | Prompt-time hint | Yes — drifts as context fills up | Depends on agent |
 | MCP-only guardrails | Opt-in tool call | Yes — agent calls native `Edit` / `Bash` instead | Local or cloud |
 | Cloud AI PR reviewers | Post-hoc (after push) | Runs too late; probabilistic model grading model | Sends repo off-machine |
-| **Kytin Harness (`v0.2.0`)** | **Pre-write (`PreToolUse`) + CI gate** | **No — deterministic block + self-tampering lock** | **Zero (100% local / air-gap)** |
+| **Kytin Harness (`v0.3.0`)** | **Pre-write (`PreToolUse`) + CI gate** | **No — deterministic block + self-tampering lock** | **Zero (100% local / air-gap)** |
 
 ---
 
 ## What You Get in 15 Seconds
 
-- **Agents can't walk around it—or turn it off.** Kytin wires directly into native `PreToolUse` and shell hooks across **Claude Code**, **Cursor** (`failClosed: true`), and **Google Antigravity**. It simulates the post-edit file in memory before allowing the write, and hard-blocks agents from editing `.kytin/invariants.resin`, receipt ledgers, `.git/hooks`, or hook configs.
+- **Agents can't walk around it—or turn it off.** Kytin wires directly into native `PreToolUse` and shell hooks across **Claude Code**, **Cursor** (`failClosed: true`), and **Google Antigravity**. It simulates the post-edit file in memory before allowing the write, escalates repeated failures into a 3-strike **`COURAGE_PIVOT`** loop-breaker, and hard-blocks agents from editing `.kytin/invariants.resin`, `.kytin/runtime/**`, receipt ledgers, `.git/hooks`, or hook configs.
 - **Smart structural rules without false alarms.** Ship built-in packs (`@kytin/zero-secrets`, `@kytin/ts-strict-safety`, `@kytin/web-security`, `@kytin/clean-layers`) to block hardcoded tokens, cross-layer imports (relative + `tsconfig.json` `paths`), and monolithic file dumps. An extension-aware lexer ignores comments cleanly without breaking URLs, template literals, or `#privateFields`.
-- **Live visibility when background agents trip a wire.** External CLI, MCP, and hook checks stream in real time to the VS Code / VSCodium sidebar—flashing the failing lock and giving you a 1-click **Open File:Line** jump to the exact blocked edit.
+- **Live visibility & 1-click BDI Auto-Fix when background agents trip a wire.** External CLI, MCP, and hook checks stream in real time to the VS Code / VSCodium sidebar—flashing the failing lock, surfacing **`COURAGE PIVOT`** streak cards, and giving you 1-click **Open File:Line** jumps and checkpointed **Auto-Fix with Kytin BDI**.
 - **Verifiable proof on every Pull Request.** Every certified change appends to a local, plaintext Ed25519 hash-chained receipt ledger (with signing keys encrypted at rest via `AES-256-GCM`). Enforce it in GitHub Actions with one line—no repo cloning or cloud account required:
   ```yaml
-  - uses: johnGreetme/kytin-harness@v0.2.0
+  - uses: johnGreetme/kytin-harness@v0.3.0
     with:
       verify-ledger: true
   ```
@@ -80,7 +80,7 @@ npx kytin demo
 ```
 
 ```text
-Kytin Harness v0.2.0 — Proof before disk.
+Kytin Harness v0.3.0 — Proof before disk.
 Deterministic verification for AI coding agents—in any editor.
 
 1. Locked Project Rule (.kytin/invariants.resin)
@@ -327,7 +327,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: johnGreetme/kytin-harness@v0.2.0
+      - uses: johnGreetme/kytin-harness@v0.3.0
         with:
           verify-ledger: true
 ```
@@ -337,7 +337,7 @@ jobs:
 ## MCP Tools & CLI Reference
 
 <details>
-<summary><strong>10 Built-In MCP Verification Tools (<code>kytin mcp</code>)</strong></summary>
+<summary><strong>11 Built-In MCP Verification & BDI Tools (<code>kytin mcp</code>)</strong></summary>
 
 | MCP Tool | Purpose |
 | :--- | :--- |
@@ -351,6 +351,7 @@ jobs:
 | `kytin_worktree_manage` | Launches, inspects, dry-run checks, 4-lock merges, and cleans up isolated `.kytin/worktrees/<id>` branches |
 | `kytin_verify_ledger` | Audits the full `.kytin/receipts/` Ed25519 signature & SHA-256 hash chain offline |
 | `kytin_vram_sleep` | Flushes WAL and unloads local GPU inference memory down to `0%` VRAM |
+| `kytin_bdi_status` | Read-only cognitive BDI supervisor snapshot: `Certified U` rules, shared `COURAGE_PIVOT` streaks, non-expired `PTSDAnchor` traps, and recommended `G(π)` next policy |
 
 </details>
 
@@ -369,6 +370,8 @@ kytin rules infer [--write]        Compile CLAUDE.md / .cursorrules / GEMINI.md 
 kytin rules add <pack>             Add @kytin/zero-secrets | ts-strict-safety | web-security | clean-layers
 kytin hooks install|uninstall      Enforce PreToolUse agent hooks (--agents all --scope local|project)
 kytin hook-eval                    Fast PreToolUse stdin/stdout evaluator (--agent antigravity|claude|cursor)
+kytin bdi status|clear-pivot       Inspect shared belief streaks, PTSD traps & clear COURAGE_PIVOT locks
+kytin fix                          Auto-fix latest blocked .resin violation with Kytin BDI (--worktree)
 kytin worktree launch|list|merge   Manage isolated parallel Git worktrees + 4-lock merges
 kytin rollback [receiptId]         1-click reverse-order rollback of a verified checkpoint
 kytin verify-ledger                Offline Ed25519 signature & hash-chain audit verifier

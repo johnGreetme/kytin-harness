@@ -69,6 +69,194 @@ import {
   type EmpiricalObservationBelief,
 } from './bdiLedger.js';
 
+export interface SurgicalPatchEditHunk {
+  readonly search: string;
+  readonly replace: string;
+  readonly replaceAll?: boolean;
+}
+
+function buildNearestFileContextWindow(
+  normalizedFileText: string,
+  normalizedSearch: string,
+  windowLines = 15,
+): { readonly startLine: number; readonly endLine: number; readonly formatted: string } {
+  const fileLines = normalizedFileText.split('\n');
+  if (fileLines.length === 0) {
+    return { startLine: 1, endLine: 1, formatted: '   1 | ' };
+  }
+
+  const searchLines = normalizedSearch
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  const searchTokens = Array.from(
+    new Set(
+      (normalizedSearch.match(/[A-Za-z0-9_]{3,}/g) ?? []).map((tok) => tok.toLowerCase()),
+    ),
+  );
+
+  let bestLineIdx = 0;
+  let bestScore = -1;
+  const span = Math.max(1, Math.min(searchLines.length || 1, 8));
+
+  for (let i = 0; i < fileLines.length; i += 1) {
+    let score = 0;
+    for (let offset = 0; offset < span && i + offset < fileLines.length; offset += 1) {
+      const candidateTrimmed = fileLines[i + offset]!.trim();
+      if (!candidateTrimmed) {
+        continue;
+      }
+      if (searchLines.includes(candidateTrimmed)) {
+        score += 12;
+      }
+      const lowerLine = candidateTrimmed.toLowerCase();
+      for (const tok of searchTokens) {
+        if (lowerLine.includes(tok)) {
+          score += 2;
+        }
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestLineIdx = i;
+    }
+  }
+
+  const half = Math.floor(windowLines / 2);
+  let startIdx = Math.max(0, bestLineIdx - half);
+  let endIdx = Math.min(fileLines.length, startIdx + windowLines);
+  if (endIdx - startIdx < windowLines && startIdx > 0) {
+    startIdx = Math.max(0, endIdx - windowLines);
+  }
+
+  const formatted = fileLines
+    .slice(startIdx, endIdx)
+    .map((text, offset) => `${String(startIdx + offset + 1).padStart(4, ' ')} | ${text}`)
+    .join('\n');
+
+  return {
+    startLine: startIdx + 1,
+    endLine: Math.max(startIdx + 1, endIdx),
+    formatted,
+  };
+}
+
+function parseRawSurgicalEdits(
+  rawEdits: unknown[],
+  contextPrefix: string,
+): SurgicalPatchEditHunk[] {
+  if (rawEdits.length === 0) {
+    throw new ToolArgumentError(
+      'draft_patch',
+      `${contextPrefix} requires a non-empty "edits" array when using surgical search/replace hunks.`,
+    );
+  }
+  const hunks: SurgicalPatchEditHunk[] = [];
+  for (let i = 0; i < rawEdits.length; i += 1) {
+    const item = rawEdits[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new ToolArgumentError(
+        'draft_patch',
+        `${contextPrefix} edits[${i}] must be an object with "search" and "replace" strings.`,
+      );
+    }
+    const rec = item as Record<string, unknown>;
+    if (typeof rec['search'] !== 'string' || rec['search'].length === 0) {
+      throw new ToolArgumentError(
+        'draft_patch',
+        `${contextPrefix} edits[${i}].search must be a non-empty string.`,
+      );
+    }
+    if (typeof rec['replace'] !== 'string') {
+      throw new ToolArgumentError(
+        'draft_patch',
+        `${contextPrefix} edits[${i}].replace must be a string.`,
+      );
+    }
+    hunks.push({
+      search: rec['search'],
+      replace: rec['replace'],
+      ...(rec['replaceAll'] === true ? { replaceAll: true } : {}),
+    });
+  }
+  return hunks;
+}
+
+/**
+ * Applies surgical `search`/`replace` hunks sequentially in memory:
+ *   - Normalizes `\r\n` -> `\n` prior to matching so CRLF/LF drift never breaks hunks
+ *   - Preserves the baseline file's original CRLF vs LF line-ending convention
+ *   - Throws `ToolArgumentError('draft_patch', ...)` with the nearest ~15-line file window
+ *     on missing hunks, or exact matching line numbers on ambiguous multi-matches.
+ */
+export function applySurgicalSearchReplaceHunks(
+  baselineContent: string,
+  hunks: readonly SurgicalPatchEditHunk[],
+  relPath: string,
+): string {
+  const crlfMatches = baselineContent.match(/\r\n/g)?.length ?? 0;
+  const lfOnlyMatches = baselineContent.replace(/\r\n/g, '').match(/\n/g)?.length ?? 0;
+  const preserveCrlf = crlfMatches > 0 && crlfMatches >= lfOnlyMatches;
+
+  let working = baselineContent.replace(/\r\n/g, '\n');
+
+  for (let idx = 0; idx < hunks.length; idx += 1) {
+    const hunk = hunks[idx]!;
+    const normSearch = hunk.search.replace(/\r\n/g, '\n');
+    const normReplace = hunk.replace.replace(/\r\n/g, '\n');
+
+    if (normSearch.length === 0) {
+      throw new ToolArgumentError(
+        'draft_patch',
+        `draft_patch edits[${idx}].search must be a non-empty string for "${relPath}".`,
+      );
+    }
+
+    const matchOffsets: number[] = [];
+    let cursor = 0;
+    while (cursor <= working.length) {
+      const found = working.indexOf(normSearch, cursor);
+      if (found === -1) {
+        break;
+      }
+      matchOffsets.push(found);
+      cursor = found + Math.max(1, normSearch.length);
+    }
+
+    if (matchOffsets.length === 0) {
+      const nearest = buildNearestFileContextWindow(working, normSearch, 15);
+      throw new ToolArgumentError(
+        'draft_patch',
+        `draft_patch edits[${idx}].search did not match any text in "${relPath}". Nearest file context (lines ${nearest.startLine}-${nearest.endLine}):\n${nearest.formatted}`,
+      );
+    }
+
+    if (matchOffsets.length > 1 && hunk.replaceAll !== true) {
+      const matchLines = matchOffsets.map(
+        (offset) => working.slice(0, offset).split('\n').length,
+      );
+      throw new ToolArgumentError(
+        'draft_patch',
+        `draft_patch edits[${idx}].search matched ${matchOffsets.length} locations in "${relPath}" (lines ${matchLines.join(', ')}). Include more surrounding lines in "search" to make it unique, or set "replaceAll": true.`,
+      );
+    }
+
+    const effectiveReplace =
+      normSearch.endsWith('\n') && normReplace.length > 0 && !normReplace.endsWith('\n')
+        ? `${normReplace}\n`
+        : normReplace;
+
+    if (hunk.replaceAll === true) {
+      working = working.split(normSearch).join(effectiveReplace);
+    } else {
+      const pos = matchOffsets[0]!;
+      working = `${working.slice(0, pos)}${effectiveReplace}${working.slice(pos + normSearch.length)}`;
+    }
+  }
+
+  return preserveCrlf ? working.replace(/\n/g, '\r\n') : working;
+}
+
 export class ToolArgumentError extends Error {
   public readonly toolName: string;
 
@@ -1258,20 +1446,63 @@ export class ToolRegistry {
         }
 
         let opContent: string | undefined;
-        if (opKind === 'create' || opKind === 'modify') {
+        if (opKind === 'create') {
+          if (Array.isArray(rec['edits'])) {
+            throw new ToolArgumentError(
+              'draft_patch',
+              `draft_patch "create" operation[${idx}] requires full string "content" (surgical "edits" apply only to existing files).`,
+            );
+          }
           if (typeof rec['content'] !== 'string') {
             throw new ToolArgumentError(
               'draft_patch',
-              `draft_patch "${opKind}" operation[${idx}] requires string "content".`,
+              `draft_patch "create" operation[${idx}] requires string "content".`,
             );
           }
           opContent = rec['content'];
-        } else if (opKind === 'rename' && typeof rec['content'] === 'string') {
-          opContent = rec['content'];
-        } else if (opKind === 'delete' && rec['content'] !== undefined) {
+        } else if (opKind === 'modify') {
+          if (Array.isArray(rec['edits'])) {
+            if (!(await this._fs.exists(srcResolved.absPath))) {
+              throw new ToolArgumentError(
+                'draft_patch',
+                `draft_patch "modify" operation[${idx}] cannot apply surgical "edits" because "${srcResolved.relPath}" does not exist on disk.`,
+              );
+            }
+            const origText = await this._fs.readFile(srcResolved.absPath);
+            const hunks = parseRawSurgicalEdits(
+              rec['edits'] as unknown[],
+              `draft_patch operation[${idx}]`,
+            );
+            opContent = applySurgicalSearchReplaceHunks(origText, hunks, srcResolved.relPath);
+          } else if (typeof rec['content'] === 'string') {
+            opContent = rec['content'];
+          } else {
+            throw new ToolArgumentError(
+              'draft_patch',
+              `draft_patch "modify" operation[${idx}] requires either surgical "edits" ([{search, replace}]) or string "content".`,
+            );
+          }
+        } else if (opKind === 'rename') {
+          if (Array.isArray(rec['edits'])) {
+            if (!(await this._fs.exists(srcResolved.absPath))) {
+              throw new ToolArgumentError(
+                'draft_patch',
+                `draft_patch "rename" operation[${idx}] cannot apply surgical "edits" because "${srcResolved.relPath}" does not exist on disk.`,
+              );
+            }
+            const origText = await this._fs.readFile(srcResolved.absPath);
+            const hunks = parseRawSurgicalEdits(
+              rec['edits'] as unknown[],
+              `draft_patch operation[${idx}]`,
+            );
+            opContent = applySurgicalSearchReplaceHunks(origText, hunks, srcResolved.relPath);
+          } else if (typeof rec['content'] === 'string') {
+            opContent = rec['content'];
+          }
+        } else if (opKind === 'delete' && (rec['content'] !== undefined || rec['edits'] !== undefined)) {
           throw new ToolArgumentError(
             'draft_patch',
-            `draft_patch "delete" operation[${idx}] cannot specify "content".`,
+            `draft_patch "delete" operation[${idx}] cannot specify "content" or "edits".`,
           );
         }
 
@@ -1317,25 +1548,38 @@ export class ToolRegistry {
       content = unifiedDiff;
     } else {
       const rawPath = typeof args['path'] === 'string' ? args['path'] : '';
-      const rawContent = typeof args['content'] === 'string' ? args['content'] : '';
       if (!rawPath.trim()) {
         throw new ToolArgumentError('draft_patch', 'draft_patch requires a non-empty target "path".');
-      }
-      if (!rawContent.trim()) {
-        throw new ToolArgumentError(
-          'draft_patch',
-          'draft_patch requires non-empty candidate "content".',
-        );
       }
 
       const resolved = await this._resolveSafeManifestRelPath(rawPath, `draft_patch:${rawPath}`);
       absPath = resolved.absPath;
       relPath = resolved.relPath;
-      content = rawContent;
       isSingleFileLegacy = true;
 
       const existed = await this._fs.exists(absPath);
       const origText = existed ? await this._fs.readFile(absPath) : null;
+
+      if (Array.isArray(args['edits'])) {
+        if (!existed || origText === null) {
+          throw new ToolArgumentError(
+            'draft_patch',
+            `draft_patch cannot apply surgical "edits" to non-existent file "${relPath}"; pass full "content" to create a new file.`,
+          );
+        }
+        const hunks = parseRawSurgicalEdits(args['edits'] as unknown[], 'draft_patch');
+        content = applySurgicalSearchReplaceHunks(origText, hunks, relPath);
+      } else {
+        const rawContent = typeof args['content'] === 'string' ? args['content'] : '';
+        if (!rawContent.trim()) {
+          throw new ToolArgumentError(
+            'draft_patch',
+            'draft_patch requires either non-empty surgical "edits" ([{search, replace}]) or candidate "content".',
+          );
+        }
+        content = rawContent;
+      }
+
       originals = new Map<string, string | null>([[relPath, origText]]);
       affectedPaths = [relPath];
       manifest = {

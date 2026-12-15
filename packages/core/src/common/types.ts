@@ -758,6 +758,13 @@ export interface ProposerObservationDigest {
   readonly contentExcerpt?: string;
 }
 
+export interface ProposerPtsdAnchorDigest {
+  readonly invariantId: string;
+  readonly file: string;
+  readonly lesson: string;
+  readonly streakCount: number;
+}
+
 export interface ProposerStepRequest {
   readonly workspaceId?: string;
   readonly desire: string;
@@ -766,6 +773,7 @@ export interface ProposerStepRequest {
   readonly beliefSummary: readonly string[];
   readonly recentObservations: readonly ProposerObservationDigest[];
   readonly falsifiedCoreHashes: readonly string[];
+  readonly ptsdAnchors?: readonly ProposerPtsdAnchorDigest[];
   readonly provider: ProviderChoice;
   readonly modelId?: string | null;
   readonly providerBaseUrl?: string | null;
@@ -773,6 +781,7 @@ export interface ProposerStepRequest {
   readonly stepIndex?: number;
   readonly rejectionFeedback?: string | null;
   readonly streamId?: string | null;
+  readonly extendedThinking?: boolean;
 }
 
 export interface ProposerStreamDelta {
@@ -789,6 +798,7 @@ export interface ProposerToolCall {
 }
 
 export interface ProposerStepOutput {
+  readonly reasoning?: string;
   readonly hypothesis: {
     readonly claim: string;
     readonly rationale: string;

@@ -26,6 +26,12 @@ import {
   type KytinEvent,
 } from '../common/fs.js';
 import {
+  fnv1a32Hex,
+  getSharedBeliefStatus,
+  readActiveRepoPtsdAnchors,
+  recordSharedFalsification,
+} from '../common/sharedBeliefBus.js';
+import {
   cycleNextComposerMode,
   HOST_VRAM_HEADROOM_MARGIN_KEY,
   isCloudBYOKProvider,
@@ -68,6 +74,7 @@ import {
   type PolicyAction,
   type PolicyRankItem,
   type ProbeAnswerRequest,
+  type ProposerPtsdAnchorDigest,
   type ProposerStepOutput,
   type ProposerStepRequest,
   type ProposerStreamDelta,
@@ -1235,6 +1242,7 @@ export class BdiOrchestrator implements IDisposable {
 
       // Fix 1C: Hydrate local `.kytin/invariants.resin` and resolved `@kytin/*` packs into Certified U.
       const localResinInvariants = await this._hydrateLocalResinIntoLedger();
+      this._hydrateSharedBeliefsAndAnchors();
       if (runController.signal.aborted) {
         return this.getSnapshot();
       }
@@ -1633,6 +1641,45 @@ export class BdiOrchestrator implements IDisposable {
       );
     }
 
+    if (info.kind === 'resin_predicate' && this._fs instanceof NodeKytinFs && params.err instanceof WriteGateResinPredicateError) {
+      try {
+        const firstV = params.err.violations[0];
+        const recorded = recordSharedFalsification(this._workspaceRootPath, {
+          source: 'bdi',
+          agent: 'kytin-bdi',
+          invariantId: params.err.invariantId,
+          file: params.err.filePath,
+          line: params.err.line,
+          predicateKind: firstV?.predicateKind ?? 'resin',
+          rule: params.err.rule,
+          ...(firstV?.matchedText ? { matchedText: firstV.matchedText } : {}),
+        });
+        if (recorded.pivotTriggered) {
+          const existingAnchor = this.ledger.ptsdAnchors.some(
+            (a) => a.signature === recorded.coreKey,
+          );
+          if (!existingAnchor) {
+            this.ledger.recordPtsdAnchor({
+              anchor_id: `ptsd-${recorded.coreFingerprint}`,
+              root_cause_id: params.err.invariantId,
+              signature: recorded.coreKey,
+              raw_payload: JSON.stringify({
+                file: params.err.filePath,
+                invariantId: params.err.invariantId,
+                lesson: `Avoid repeating [${params.err.invariantId}] violation in ${params.err.filePath}: ${params.err.rule}`,
+                streakCount: recorded.streakCount,
+              }),
+              frame_id: params.desire.desireId,
+              created_at: new Date().toISOString(),
+              resolved: false,
+            });
+          }
+        }
+      } catch {
+        // Non-fatal shared belief ring write failure
+      }
+    }
+
     this._appendStepCard({
       stepIndex: params.stepIndex,
       title: info.title,
@@ -1814,6 +1861,7 @@ export class BdiOrchestrator implements IDisposable {
             beliefSummary: this.ledger.buildBeliefSummary(),
             recentObservations: this.ledger.getRecentObservationDigests(),
             falsifiedCoreHashes: this.ledger.getFalsifiedCoreHashes(),
+            ptsdAnchors: this._selectTopPtsdAnchorsForStep(desire.naturalLanguageGoal),
             provider: stepProvider,
             modelId: stepModelId,
             providerBaseUrl: stepBaseUrl,
@@ -3964,10 +4012,96 @@ export class BdiOrchestrator implements IDisposable {
       // Offline resilient
     }
     await this._hydrateLocalResinIntoLedger();
+    this._hydrateSharedBeliefsAndAnchors();
 
     this._sessionSummaries = await this.sessionStore.listSessions(this._workspaceRootPath);
     this._emitState();
     return this.getSnapshot();
+  }
+
+  private _hydrateSharedBeliefsAndAnchors(): void {
+    if (!(this._fs instanceof NodeKytinFs)) {
+      return;
+    }
+    try {
+      const status = getSharedBeliefStatus(this._workspaceRootPath);
+      const existingSignatures = new Set(this.ledger.ptsdAnchors.map((a) => a.signature));
+
+      for (const anchor of status.ptsdAnchors) {
+        if (!existingSignatures.has(anchor.coreKey)) {
+          existingSignatures.add(anchor.coreKey);
+          this.ledger.recordPtsdAnchor({
+            anchor_id: `ptsd-${fnv1a32Hex(anchor.coreKey)}`,
+            root_cause_id: anchor.invariantId,
+            signature: anchor.coreKey,
+            raw_payload: JSON.stringify({
+              file: anchor.file,
+              invariantId: anchor.invariantId,
+              lesson: anchor.lesson,
+              streakCount: anchor.streakCount,
+              ruleFingerprint: anchor.ruleFingerprint,
+              expiresAt: anchor.expiresAt,
+            }),
+            frame_id: null,
+            created_at: anchor.timestamp,
+            resolved: false,
+          });
+        }
+      }
+
+      for (const streak of status.activeStreaks) {
+        if (this.ledger.getCoreRepeatCount(streak.coreKey) === 0) {
+          const hyp = this.ledger.recordHypothesis({
+            claim: `External ${streak.lastAgent ?? streak.lastSource} edit on ${streak.file}:${streak.line}`,
+            rationale: 'Hydrated active shared workspace falsification streak.',
+          });
+          this.ledger.falsifyHypothesis(
+            hyp.id,
+            streak.coreKey,
+            `${streak.streakCount}x external block on [${streak.invariantId}] at ${streak.file}:${streak.line}: ${streak.rule}`,
+            [streak.invariantId, streak.coreKey],
+          );
+        }
+      }
+    } catch {
+      // Offline / corrupted shared-beliefs ring degrades gracefully
+    }
+  }
+
+  private _selectTopPtsdAnchorsForStep(desireGoal: string): ProposerPtsdAnchorDigest[] {
+    if (!(this._fs instanceof NodeKytinFs)) {
+      return [];
+    }
+    try {
+      const targetFiles = new Set<string>();
+      for (const obs of this.ledger.observations) {
+        if (obs.status === 'FRESH' && obs.path && obs.path !== '.') {
+          targetFiles.add(obs.path);
+        }
+      }
+      try {
+        for (const m of parseContextMentions(desireGoal, this._workspaceRootPath)) {
+          if (m.kind === 'file' && m.path) {
+            targetFiles.add(m.path);
+          }
+        }
+      } catch {
+        // Ignore mention parsing issues
+      }
+
+      const activeAnchors = readActiveRepoPtsdAnchors(this._workspaceRootPath, {
+        targetFiles: Array.from(targetFiles),
+        limit: 5,
+      });
+      return activeAnchors.map((a) => ({
+        invariantId: a.invariantId,
+        file: a.file,
+        lesson: a.lesson,
+        streakCount: a.streakCount,
+      }));
+    } catch {
+      return [];
+    }
   }
 
   public async resumeSession(sessionId: string): Promise<BdiOrchestratorSnapshot> {

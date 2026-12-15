@@ -3,7 +3,7 @@
   "name": "io.github.johngreetme/kytin-harness",
   "title": "Kytin Harness",
   "description": "Proof before disk. Deterministic verification for AI coding agents—in any editor.",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "websiteUrl": "https://kytinltd.com",
   "repository": {
     "url": "https://github.com/johnGreetme/kytin-harness",
@@ -13,7 +13,7 @@
     {
       "registryType": "npm",
       "identifier": "@kytin/cli",
-      "version": "0.2.1",
+      "version": "0.3.0",
       "runtimeHint": "npx",
       "packageArguments": [
         {

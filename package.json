@@ -1,6 +1,6 @@
 {
   "name": "kytin-harness",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "description": "Proof before disk. Deterministic verification for AI coding agents—in any editor.",
   "license": "MIT",

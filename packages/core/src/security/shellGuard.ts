@@ -877,6 +877,40 @@ export function classifyShellCommand(
     );
   }
 
+  const isReadOnlyKytinSubcommand = (subArgs: readonly string[]): boolean => {
+    const first = subArgs[0];
+    const second = subArgs[1];
+    if (first === '--version' || first === '-v' || first === '--help' || first === '-h') {
+      return true;
+    }
+    if (first === 'bdi' && second === 'status') {
+      return true;
+    }
+    if (first === 'verify-ledger' || first === 'doctor') {
+      return true;
+    }
+    if (
+      first === 'rules' &&
+      (second === 'check' ||
+        (second === 'infer' && !subArgs.some((a) => a === '--write' || a.startsWith('--write='))))
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  if (executable === 'kytin') {
+    if (isReadOnlyKytinSubcommand(args)) {
+      return makeTier1('read_only', executable, args);
+    }
+    throw new ShellWriteGateBypassError(
+      'MUTATING_COMMAND',
+      `Write-Gate Shell Guard blocked mutating "kytin ${args.slice(0, 2).join(' ').trim()}" invocation.`,
+      command,
+      args[0] ?? executable,
+    );
+  }
+
   if (executable === 'npx') {
     if (
       args[0] === 'tsc' &&
@@ -891,9 +925,12 @@ export function classifyShellCommand(
     ) {
       return makeTier1('test_runner', executable, args);
     }
+    if ((args[0] === 'kytin' || args[0] === '@kytin/cli') && isReadOnlyKytinSubcommand(args.slice(1))) {
+      return makeTier1('read_only', executable, args);
+    }
     throw new ShellWriteGateBypassError(
       'NOT_IN_ALLOWLIST',
-      'Write-Gate Shell Guard blocked "npx": only "npx tsc --noEmit" is allowed in Tier 1.',
+      'Write-Gate Shell Guard blocked "npx": only "npx tsc --noEmit" and read-only "npx kytin <bdi status|verify-ledger|rules check|doctor>" are allowed in Tier 1.',
       command,
       executable,
     );

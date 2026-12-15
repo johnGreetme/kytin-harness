@@ -115,15 +115,124 @@ const DEFAULT_MODELS: Record<ProviderChoice, string> = {
   mock: 'kytin-mock-proposer',
 };
 
+const ALL_BDI_TOOL_NAMES: readonly BdiToolName[] = [
+  'read_file',
+  'list_dir',
+  'grep_search',
+  'run_terminal',
+  'read_diagnostics',
+  'find_symbols',
+  'draft_patch',
+  'apply_certified_patch',
+];
+
+export function buildProposerStepJsonSchema(
+  allowedTools: readonly BdiToolName[],
+  flavor: 'standard' | 'gemini' = 'standard',
+): Record<string, unknown> {
+  const effectiveAllowed = allowedTools.length > 0 ? [...allowedTools] : [...ALL_BDI_TOOL_NAMES];
+
+  const hunkItemSchema: Record<string, unknown> = {
+    type: 'object',
+    properties: {
+      search: { type: 'string', description: 'Exact existing text block to locate.' },
+      replace: { type: 'string', description: 'Replacement text block.' },
+      replaceAll: { type: 'boolean', description: 'Replace every occurrence when true.' },
+    },
+    required: ['search', 'replace'],
+  };
+
+  const operationItemSchema: Record<string, unknown> = {
+    type: 'object',
+    properties: {
+      op: { type: 'string', enum: ['create', 'modify', 'rename', 'delete'] },
+      path: { type: 'string' },
+      newPath: { type: 'string' },
+      content: { type: 'string' },
+      edits: { type: 'array', items: hunkItemSchema },
+    },
+    required: ['op', 'path'],
+  };
+
+  const argsProperties: Record<string, unknown> = {
+    path: { type: 'string', description: 'Workspace-relative target file or directory path.' },
+    content: { type: 'string', description: 'Full file content for create or short-file modify.' },
+    edits: {
+      type: 'array',
+      description: 'Surgical search/replace hunks for modifying existing files.',
+      items: hunkItemSchema,
+    },
+    operations: {
+      type: 'array',
+      description: 'Multi-file atomic PatchManifest operations.',
+      items: operationItemSchema,
+    },
+    query: { type: 'string', description: 'Regex or literal search query for grep_search.' },
+    command: { type: 'string', description: 'Shell command for run_terminal.' },
+    symbol: { type: 'string', description: 'Symbol query for find_symbols.' },
+    startLine: { type: 'integer', description: '1-based start line for read_file.' },
+    endLine: { type: 'integer', description: '1-based end line for read_file.' },
+    maxResults: { type: 'integer', description: 'Maximum results to return.' },
+    claims: { type: 'array', items: { type: 'string' } },
+    sandbox_code: { type: 'string' },
+    target_state: { type: 'string' },
+  };
+
+  const argsSchema: Record<string, unknown> =
+    flavor === 'gemini'
+      ? {
+          type: 'object',
+          properties: argsProperties,
+        }
+      : {
+          type: 'object',
+          properties: argsProperties,
+          additionalProperties: true,
+        };
+
+  // CRITICAL: Keep `reasoning` BEFORE `hypothesis` and `toolCall` in both `properties`
+  // and `required` so constrained decoders reason before committing to tool arguments.
+  return {
+    type: 'object',
+    properties: {
+      reasoning: {
+        type: 'string',
+        description:
+          'Concise step-by-step reasoning grounded in recentObservations, Certified U rules, and ptsdAnchors before selecting toolCall.',
+      },
+      hypothesis: {
+        type: 'object',
+        properties: {
+          claim: { type: 'string' },
+          rationale: { type: 'string' },
+        },
+        required: ['claim', 'rationale'],
+      },
+      toolCall: {
+        type: 'object',
+        properties: {
+          name: {
+            type: 'string',
+            enum: effectiveAllowed,
+          },
+          args: argsSchema,
+        },
+        required: ['name', 'args'],
+      },
+    },
+    required: ['reasoning', 'hypothesis', 'toolCall'],
+  };
+}
+
 const SYSTEM_PROMPT = [
   'You are the untrusted System 1 BDI Proposer inside Kytin Harness.',
   'Every claim you propose is recorded strictly as an untrusted HYPOTHESIS and audited by kytin-certifier (Z3 + CBF + Sandbox).',
-  'Never repeat any UNSAT core hash listed in falsifiedCoreHashes.',
+  'Never repeat any UNSAT core hash listed in falsifiedCoreHashes, and respect all repo-specific failure lessons in ptsdAnchors.',
   'Select ONLY a tool listed in allowedTools for the current G(pi) activePolicy.',
   'Use fresh contentExcerpt snippets in recentObservations (read_file lines, grep matches, directory listings, and terminal stderr/stdout) to ground every patch.',
-  'For draft_patch, pass either single-file {"path":"rel/path","content":"..."} or multi-file {"operations":[{"op":"create|modify|rename|delete","path":"...","newPath":"...","content":"..."}]}.',
-  'Respond with a single JSON object matching this exact schema:',
-  '{"hypothesis":{"claim":"string","rationale":"string"},"toolCall":{"name":"read_file|list_dir|grep_search|run_terminal|read_diagnostics|find_symbols|draft_patch|apply_certified_patch","args":{}}}',
+  'For draft_patch on existing files (> ~100 lines), prefer surgical hunks {"path":"rel/path","edits":[{"search":"exact old block","replace":"new block"}]} (or inside multi-file operations [{"op":"modify","path":"...","edits":[...]}]); use full-file "content" for new or short files.',
+  'Respond with a single JSON object (or kytin_propose_step tool call) placing "reasoning" first:',
+  '{"reasoning":"string","hypothesis":{"claim":"string","rationale":"string"},"toolCall":{"name":"read_file|list_dir|grep_search|run_terminal|read_diagnostics|find_symbols|draft_patch|apply_certified_patch","args":{}}}',
 ].join('\n');
 
 const CHAT_ASK_SYSTEM_PROMPT = [
@@ -190,6 +299,13 @@ export function buildUserPromptPayload(
     return base;
   });
 
+  const sanitizedAnchors = (request.ptsdAnchors ?? []).slice(0, 5).map((anchor) => ({
+    invariantId: scrub(anchor.invariantId),
+    file: scrub(anchor.file),
+    lesson: scrub(anchor.lesson),
+    streakCount: anchor.streakCount,
+  }));
+
   return JSON.stringify({
     desire: scrub(request.desire),
     activePolicy: request.activePolicy,
@@ -197,6 +313,7 @@ export function buildUserPromptPayload(
     beliefSummary: request.beliefSummary.map((line) => scrub(line)),
     recentObservations: sanitizedObservations,
     falsifiedCoreHashes: request.falsifiedCoreHashes,
+    ...(sanitizedAnchors.length > 0 ? { ptsdAnchors: sanitizedAnchors } : {}),
     stepIndex: request.stepIndex ?? 0,
     rejectionFeedback: request.rejectionFeedback ? scrub(request.rejectionFeedback) : null,
   });
@@ -285,9 +402,23 @@ function extractDeltaTextFromJsonLine(rawJson: string): string | null {
     if (typeof deltaObj['text'] === 'string') {
       return deltaObj['text'];
     }
+    if (
+      deltaObj['type'] === 'input_json_delta' &&
+      typeof deltaObj['partial_json'] === 'string'
+    ) {
+      return deltaObj['partial_json'];
+    }
   }
   if (obj['content_block'] && typeof obj['content_block'] === 'object') {
     const cb = obj['content_block'] as Record<string, unknown>;
+    if (
+      cb['type'] === 'tool_use' &&
+      cb['input'] &&
+      typeof cb['input'] === 'object' &&
+      Object.keys(cb['input'] as Record<string, unknown>).length > 0
+    ) {
+      return JSON.stringify(cb['input']);
+    }
     if (typeof cb['text'] === 'string' && cb['text'].length > 0) {
       return cb['text'];
     }
@@ -374,6 +505,15 @@ function extractModelJsonText(envelope: unknown): unknown {
   }
 
   if (Array.isArray(obj['content']) && obj['content'].length > 0) {
+    // Prefer native Anthropic `tool_use` blocks (`kytin_propose_step`) over free-form thinking/text blocks
+    for (const block of obj['content']) {
+      if (block && typeof block === 'object') {
+        const rec = block as Record<string, unknown>;
+        if (rec['type'] === 'tool_use' && rec['input'] && typeof rec['input'] === 'object') {
+          return rec['input'];
+        }
+      }
+    }
     for (const block of obj['content']) {
       if (block && typeof block === 'object') {
         const rec = block as Record<string, unknown>;
@@ -450,6 +590,7 @@ export function parseProposerStepOutput(
   }
 
   const rec = candidate as Record<string, unknown>;
+  const rawReasoning = typeof rec['reasoning'] === 'string' ? rec['reasoning'].trim() : '';
   const hyp = rec['hypothesis'];
   const tc = rec['toolCall'];
 
@@ -458,7 +599,8 @@ export function parseProposerStepOutput(
   }
   const hypObj = hyp as Record<string, unknown>;
   const claim = typeof hypObj['claim'] === 'string' ? hypObj['claim'].trim() : '';
-  const rationale = typeof hypObj['rationale'] === 'string' ? hypObj['rationale'].trim() : '';
+  const rawRationale = typeof hypObj['rationale'] === 'string' ? hypObj['rationale'].trim() : '';
+  const rationale = rawRationale || rawReasoning;
   if (!claim) {
     throw new ProposerRelayError('Proposer output "hypothesis.claim" must be a non-empty string.');
   }
@@ -488,6 +630,7 @@ export function parseProposerStepOutput(
   >;
 
   return {
+    ...(rawReasoning ? { reasoning: redactSecretValue(rawReasoning, secretToScrub) } : {}),
     hypothesis: {
       claim: redactSecretValue(claim, secretToScrub),
       rationale: redactSecretValue(rationale, secretToScrub),
@@ -951,13 +1094,18 @@ export class ProposerRelay {
 
     const modelId = request.modelId?.trim() || DEFAULT_MODELS[request.provider];
     const apiKey = this._resolveApiKeyForRequest(request.provider, request.customModelId);
-    const { url, headers, body } = this._buildProviderHttpCall(
+    const initialCall = this._buildProviderHttpCall(
       request,
       modelId,
       apiKey,
       streamingEnabled,
+      'native_strict',
     );
-    assertOutboundUrlAllowed(url, this._getAirGapConfig?.(), `proposer:${request.provider}`);
+    assertOutboundUrlAllowed(
+      initialCall.url,
+      this._getAirGapConfig?.(),
+      `proposer:${request.provider}`,
+    );
 
     const controller = new AbortController();
     let timedOut = false;
@@ -979,15 +1127,44 @@ export class ProposerRelay {
     timer.unref();
 
     try {
-      const response = await this._fetch(url, {
+      let response = await this._fetch(initialCall.url, {
         method: 'POST',
-        headers,
-        body,
+        headers: initialCall.headers,
+        body: initialCall.body,
         signal: controller.signal,
       });
 
       if (signal?.aborted) {
         throw createAbortError('ProposerRelay request was aborted.');
+      }
+
+      // Automatic one-shot HTTP 400 fallback for structured-output / forced tool_choice rejection
+      const canFallbackOn400 =
+        response.status === 400 &&
+        !(request.provider === 'claude' && request.extendedThinking === true);
+      if (canFallbackOn400) {
+        await response.text().catch(() => '');
+        const fallbackCall = this._buildProviderHttpCall(
+          request,
+          modelId,
+          apiKey,
+          streamingEnabled,
+          'fallback',
+        );
+        assertOutboundUrlAllowed(
+          fallbackCall.url,
+          this._getAirGapConfig?.(),
+          `proposer:${request.provider}`,
+        );
+        response = await this._fetch(fallbackCall.url, {
+          method: 'POST',
+          headers: fallbackCall.headers,
+          body: fallbackCall.body,
+          signal: controller.signal,
+        });
+        if (signal?.aborted) {
+          throw createAbortError('ProposerRelay request was aborted.');
+        }
       }
 
       if (!response.ok || response.status >= 400) {
@@ -1245,6 +1422,7 @@ export class ProposerRelay {
     modelId: string,
     apiKey?: string,
     streaming = false,
+    schemaMode: 'native_strict' | 'fallback' = 'native_strict',
   ): { url: string; headers: Record<string, string>; body: string } {
     const userPayload = buildUserPromptPayload(request, this._collectRedactionSecrets(apiKey));
     const acceptHeader = streaming ? 'text/event-stream, application/json' : 'application/json';
@@ -1254,6 +1432,13 @@ export class ProposerRelay {
         request.providerBaseUrl ?? 'https://generativelanguage.googleapis.com'
       ).replace(/\/$/, '');
       const actionSuffix = streaming ? ':streamGenerateContent?alt=sse' : ':generateContent';
+      const generationConfig: Record<string, unknown> = {
+        responseMimeType: 'application/json',
+        ...(schemaMode === 'native_strict'
+          ? { responseSchema: buildProposerStepJsonSchema(request.allowedTools, 'gemini') }
+          : {}),
+        temperature: 0.1,
+      };
       return {
         url: `${base}/v1beta/models/${encodeURIComponent(modelId)}${actionSuffix}`,
         headers: {
@@ -1264,16 +1449,15 @@ export class ProposerRelay {
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
           contents: [{ role: 'user', parts: [{ text: userPayload }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.1,
-          },
+          generationConfig,
         }),
       };
     }
 
     if (request.provider === 'claude') {
       const base = (request.providerBaseUrl ?? 'https://api.anthropic.com').replace(/\/$/, '');
+      const useAutoChoice =
+        request.extendedThinking === true || schemaMode === 'fallback';
       return {
         url: `${base}/v1/messages`,
         headers: {
@@ -1284,14 +1468,37 @@ export class ProposerRelay {
         },
         body: JSON.stringify({
           model: modelId,
-          max_tokens: 1024,
-          temperature: 0.1,
+          max_tokens: 2048,
+          ...(request.extendedThinking ? {} : { temperature: 0.1 }),
           ...(streaming ? { stream: true } : {}),
           system: SYSTEM_PROMPT,
+          tools: [
+            {
+              name: 'kytin_propose_step',
+              description:
+                'Propose the next verified BDI hypothesis and toolCall within allowedTools.',
+              input_schema: buildProposerStepJsonSchema(request.allowedTools, 'standard'),
+            },
+          ],
+          tool_choice: useAutoChoice
+            ? { type: 'auto' }
+            : { type: 'tool', name: 'kytin_propose_step' },
           messages: [{ role: 'user', content: userPayload }],
         }),
       };
     }
+
+    const openAiResponseFormat: Record<string, unknown> =
+      schemaMode === 'native_strict'
+        ? {
+            type: 'json_schema',
+            json_schema: {
+              name: 'kytin_proposer_step',
+              strict: false,
+              schema: buildProposerStepJsonSchema(request.allowedTools, 'standard'),
+            },
+          }
+        : { type: 'json_object' };
 
     if (request.provider === 'grok') {
       const base = (request.providerBaseUrl ?? 'https://api.x.ai').replace(/\/$/, '');
@@ -1306,7 +1513,7 @@ export class ProposerRelay {
           model: modelId,
           temperature: 0.1,
           ...(streaming ? { stream: true } : {}),
-          response_format: { type: 'json_object' },
+          response_format: openAiResponseFormat,
           messages: [
             { role: 'system', content: SYSTEM_PROMPT },
             { role: 'user', content: userPayload },
@@ -1329,7 +1536,7 @@ export class ProposerRelay {
         model: modelId,
         temperature: 0.1,
         ...(streaming ? { stream: true } : {}),
-        response_format: { type: 'json_object' },
+        response_format: openAiResponseFormat,
         messages: [
           { role: 'system', content: SYSTEM_PROMPT },
           { role: 'user', content: userPayload },

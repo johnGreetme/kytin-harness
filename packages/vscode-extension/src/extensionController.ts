@@ -12,15 +12,21 @@ import path from 'node:path';
 import {
   ALL_HOOK_AGENTS,
   createBufferedCliIo,
+  executeScopedBdiFix,
+  hasConfiguredProposerSync,
   installAgentHooks,
   recommendKytinExtension,
   runKytinCli,
   STARTER_RESIN_TEMPLATE,
+  type ExecuteScopedBdiFixResult,
   type InstalledAgentHookRecord,
 } from '@kytin/cli';
 import {
+  appendKytinLiveEvent,
   buildManifestDiff,
+  clearSharedBeliefPivots,
   ensureKytinGitignoreSync,
+  getSharedBeliefStatus,
   getSidecarDiagnostics,
   inferResinFromWorkspace,
   KytinCheckpointService,
@@ -37,6 +43,8 @@ import {
   verifyReceiptLedger,
   type CloudBYOKProvider,
   type FileDiffPreview,
+  type IKytinBdiRuntime,
+  type ProposerFetchFn,
   type SidecarDiscoveryHooks,
 } from '@kytin/core';
 import { configureWorkspaceMcpJson } from './mcpProvider.js';
@@ -96,6 +104,8 @@ export interface KytinExtensionControllerOptions {
   readonly vramMonitor?: KytinVramMonitor;
   readonly discoveryHooks?: SidecarDiscoveryHooks;
   readonly engineBaseUrl?: string;
+  readonly bdiRuntime?: IKytinBdiRuntime;
+  readonly fetchImpl?: ProposerFetchFn;
   readonly onClipboardWrite?: (text: string) => Promise<void> | void;
   readonly onPickBinaryPath?: () => Promise<string | null>;
 }
@@ -112,7 +122,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: johnGreetme/kytin-harness@v0.2.1
+      - uses: johnGreetme/kytin-harness@v0.3.0
         with:
           verify-ledger: true
 `;
@@ -130,6 +140,8 @@ export class KytinExtensionController {
   private readonly _nodeFs = new NodeKytinFs();
   private readonly _discoveryHooks?: SidecarDiscoveryHooks;
   private readonly _engineBaseUrl?: string;
+  private readonly _bdiRuntime?: IKytinBdiRuntime;
+  private readonly _fetchImpl?: ProposerFetchFn;
   private readonly _onClipboardWrite?: (text: string) => Promise<void> | void;
   private readonly _onPickBinaryPath?: () => Promise<string | null>;
 
@@ -171,6 +183,8 @@ export class KytinExtensionController {
 
     this._discoveryHooks = options.discoveryHooks;
     this._engineBaseUrl = options.engineBaseUrl;
+    this._bdiRuntime = options.bdiRuntime;
+    this._fetchImpl = options.fetchImpl;
     this._onClipboardWrite = options.onClipboardWrite;
     this._onPickBinaryPath = options.onPickBinaryPath;
   }
@@ -220,6 +234,61 @@ export class KytinExtensionController {
     if (this._overrideEngineState === 'blocked') {
       this._overrideEngineState = null;
     }
+  }
+
+  public isProposerConfigured(): boolean {
+    if (this._bdiRuntime) {
+      return true;
+    }
+    return hasConfiguredProposerSync(this.routingStore, this.secretVault);
+  }
+
+  public clearViolationPivot(file?: string): { readonly clearedCount: number; readonly target: string } {
+    const cleared = clearSharedBeliefPivots(this.workspaceRoot, {
+      file: file ?? null,
+      all: !file,
+      source: 'extension',
+    });
+    appendKytinLiveEvent(this.workspaceRoot, {
+      source: 'extension',
+      eventKind: 'resolution',
+      engineState: 'idle',
+      summary:
+        cleared.target === '*'
+          ? `Cleared ${cleared.clearedCount} COURAGE_PIVOT streak(s)`
+          : `Cleared ${cleared.clearedCount} streak(s) on ${cleared.target}`,
+    });
+    this.dismissLastViolation();
+    return cleared;
+  }
+
+  public async autoFixBlockedViolation(params?: {
+    readonly file?: string;
+    readonly invariantId?: string;
+    readonly line?: number;
+  }): Promise<ExecuteScopedBdiFixResult> {
+    const res = await executeScopedBdiFix({
+      workspaceRoot: this.workspaceRoot,
+      routingStore: this.routingStore,
+      secretVault: this.secretVault,
+      receiptSigner: this.receiptSigner,
+      vramMonitor: this.vramMonitor,
+      discoveryHooks: this._effectiveDiscoveryHooks(),
+      ...(this._fetchImpl ? { fetchImpl: this._fetchImpl } : {}),
+      ...(this._bdiRuntime ? { bdiRuntime: this._bdiRuntime } : {}),
+      ...(this._engineBaseUrl ? { engineBaseUrl: this._engineBaseUrl } : {}),
+      ...(params?.file ? { targetFile: params.file } : {}),
+      ...(params?.invariantId ? { targetRuleId: params.invariantId } : {}),
+      ...(typeof params?.line === 'number' ? { targetLine: params.line } : {}),
+    });
+    if (res.fixed) {
+      this._overrideEngineState = 'certified';
+      const latest = readLatestKytinLiveEvent(this.workspaceRoot);
+      if (latest) {
+        this._dismissedLiveEventTimestamp = latest.timestamp;
+      }
+    }
+    return res;
   }
 
   public enforceLocalAgentHooks(): readonly InstalledAgentHookRecord[] {
@@ -380,15 +449,45 @@ export class KytinExtensionController {
       latestLive.timestamp !== this._dismissedLiveEventTimestamp &&
       Date.now() - Date.parse(latestLive.timestamp) < 10 * 60 * 1000;
 
+    const beliefStatus = getSharedBeliefStatus(this.workspaceRoot);
     let lastBlockedViolation: SidebarBlockedViolationBanner | null = null;
     if (isFreshLiveEvent && latestLive?.engineState === 'blocked' && latestLive.violation) {
+      const matchingStreak = beliefStatus.activeStreaks.find(
+        (s) =>
+          s.file === latestLive.violation!.file &&
+          s.invariantId === latestLive.violation!.invariantId,
+      );
+      const streakCount = Math.max(
+        latestLive.violation.streakCount ?? 1,
+        matchingStreak?.streakCount ?? 0,
+      );
+      const pivotTriggered =
+        latestLive.violation.pivotTriggered === true ||
+        matchingStreak?.pivotTriggered === true ||
+        streakCount >= 2;
       lastBlockedViolation = {
         invariantId: latestLive.violation.invariantId,
         file: latestLive.violation.file,
         line: latestLive.violation.line,
         rule: latestLive.violation.rule,
         summary: latestLive.summary,
+        streakCount,
+        pivotTriggered,
       };
+    } else if (beliefStatus.activeStreaks.length > 0 && beliefStatus.pivotActive) {
+      const topStreak = beliefStatus.activeStreaks[0]!;
+      const isFreshStreak = Date.now() - Date.parse(topStreak.lastTimestamp) < 10 * 60 * 1000;
+      if (isFreshStreak && topStreak.lastTimestamp !== this._dismissedLiveEventTimestamp) {
+        lastBlockedViolation = {
+          invariantId: topStreak.invariantId,
+          file: topStreak.file,
+          line: topStreak.line,
+          rule: topStreak.rule,
+          summary: topStreak.lastSummary,
+          streakCount: topStreak.streakCount,
+          pivotTriggered: topStreak.pivotTriggered,
+        };
+      }
     }
 
     const triLock = this._overrideEngineState
@@ -420,6 +519,7 @@ export class KytinExtensionController {
       pendingApproval: this._pendingApproval,
       lastBlockedViolation,
       agentHooksEnforced: this.hasEnforcedAgentHooks(),
+      proposerConfigured: this.isProposerConfigured(),
     };
   }
 

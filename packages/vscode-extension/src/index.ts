@@ -331,6 +331,17 @@ export async function activate(context: vscodeTypes.ExtensionContext): Promise<v
               }
               break;
             }
+            case 'autoFixViolation':
+              await vscode.commands.executeCommand('kytin.autoFixLastViolation', {
+                file: msg.file,
+                line: msg.line,
+                invariantId: msg.invariantId,
+              });
+              break;
+            case 'clearViolationPivot':
+              controller.clearViolationPivot(msg.file);
+              await refreshSidebarView();
+              break;
             case 'dismissLastViolation':
               controller.dismissLastViolation();
               await refreshSidebarView();
@@ -438,6 +449,44 @@ export async function activate(context: vscodeTypes.ExtensionContext): Promise<v
         `Kytin: Inferred ${res.inferredCount} rule(s) into .kytin/invariants.resin.`,
       );
     }),
+    vscode.commands.registerCommand(
+      'kytin.autoFixLastViolation',
+      async (target?: { file?: string; line?: number; invariantId?: string }) => {
+        if (!controller.isProposerConfigured()) {
+          await openSettingsPanel();
+          void vscode.window.showInformationMessage(
+            'Kytin: Connect a local model or BYOK API key in Kytin Settings to enable Auto-Fix with Kytin BDI.',
+          );
+          return;
+        }
+        const runRepair = () => controller.autoFixBlockedViolation(target);
+        const withProg = (
+          vscode.window as typeof vscode.window & {
+            withProgress?: typeof vscode.window.withProgress;
+          }
+        ).withProgress;
+        const result: Awaited<ReturnType<typeof runRepair>> =
+          typeof withProg === 'function'
+            ? ((await withProg.call(
+                vscode.window,
+                {
+                  location: vscode.ProgressLocation?.Notification ?? 15,
+                  title: 'Kytin BDI: Repairing blocked .resin violation...',
+                  cancellable: false,
+                },
+                runRepair,
+              )) as Awaited<ReturnType<typeof runRepair>>)
+            : await runRepair();
+        await refreshSidebarView();
+        if (result.fixed) {
+          void vscode.window.showInformationMessage(`Kytin: ${result.summary}`);
+        } else {
+          void vscode.window.showWarningMessage(
+            `Kytin Auto-Fix: ${result.error ?? result.summary}`,
+          );
+        }
+      },
+    ),
   );
 
   // 6.5 Live FileSystemWatcher for external `kytin hook-eval` / `kytin mcp` / `.resin` updates
@@ -461,7 +510,7 @@ export async function activate(context: vscodeTypes.ExtensionContext): Promise<v
     try {
       const watcher = createWatcher.call(
         vscode.workspace,
-        '**/.kytin/{runtime/live-events.jsonl,invariants.resin,receipts/ledger-index.json}',
+        '**/.kytin/{runtime/live-events.jsonl,runtime/shared-beliefs.jsonl,invariants.resin,receipts/ledger-index.json}',
       );
       watcher.onDidChange(scheduleLiveRefresh);
       watcher.onDidCreate(scheduleLiveRefresh);

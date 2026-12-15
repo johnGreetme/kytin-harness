@@ -16,15 +16,24 @@ import {
   AirGapEgressBlockedError,
   assertOutboundUrlAllowed,
   computeManifestSha256,
+  evaluateAgentPreToolUse,
+  getSharedBeliefStatus,
   KytinSidecarSupervisor,
   KytinWriteGateInterceptor,
   ProposerRelay,
   verifyReceiptLedger,
   WriteGateDiagnosticLockError,
+  type ApproveJobResponse,
   type CertifierStreamEvent,
+  type CertifyJobResponse,
+  type EvaluatePolicyResponse,
   type IKytinBdiRuntime,
+  type InvariantItem,
+  type LockInvariantResponse,
   type PatchManifest,
+  type ProposerStepRequest,
   type SleepRequest,
+  type WriteGateReceipt,
 } from '@kytin/core';
 import {
   createInMemoryJsonRpcPair,
@@ -1499,7 +1508,11 @@ test('Compiled CommonJS dist/extension.cjs activates cleanly in VS Code / Antigr
     });
 
     assert.ok(registeredViews.has('kytin.sidebarView'), 'kytin.sidebarView must be registered');
-    assert.equal(registeredCommands.size, 12, 'All 12 kytin.* commands must be registered');
+    assert.equal(registeredCommands.size, 13, 'All 13 kytin.* commands must be registered');
+    assert.ok(
+      registeredCommands.has('kytin.autoFixLastViolation'),
+      'kytin.autoFixLastViolation must be registered',
+    );
     assert.match(statusBarText, /Kytin • Ready/);
     assert.equal(createdPanels.length, 1, 'First-install Onboarding Wizard must auto-launch');
     assert.match(createdPanels[0]!.html, /Welcome to Kytin/);
@@ -1547,6 +1560,377 @@ test('Compiled CommonJS dist/extension.cjs activates cleanly in VS Code / Antigr
     } else {
       process.env['KYTIN_HOME'] = prevKytinHome;
     }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.3.0 Sidebar COURAGE PIVOT Card: unconfigured provider hint -> 1-Click Auto-Fix with Kytin BDI -> Clear Pivot', async () => {
+  const tmpDir = makeTempDir('kytin-v030-sidebar-pivot-');
+  try {
+    const workspaceRoot = path.join(tmpDir, 'repo');
+    const configDir = path.join(tmpDir, 'config');
+    initGitRepo(workspaceRoot);
+    fs.mkdirSync(path.join(workspaceRoot, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(workspaceRoot, '.kytin'), { recursive: true });
+    fs.mkdirSync(configDir, { recursive: true });
+
+    const violatingCode = 'export function unsafeRun(code: string): unknown {\n  return eval(code);\n}\n';
+    fs.writeFileSync(path.join(workspaceRoot, 'src', 'worker.ts'), violatingCode, 'utf8');
+    fs.writeFileSync(
+      path.join(workspaceRoot, '.kytin', 'invariants.resin'),
+      [
+        'invariant no_eval_in_worker {',
+        '  scope: "src/**/*.ts"',
+        '  severity: hard',
+        '  rule: "Never call eval() inside src/"',
+        '  forbid_pattern: "\\\\beval\\\\s*\\\\("',
+        '}',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    // 1. Trigger 3 consecutive blocked agent PreToolUse edits to escalate into a 3-strike COURAGE_PIVOT
+    for (let i = 0; i < 3; i += 1) {
+      const hookRes = evaluateAgentPreToolUse(
+        {
+          cwd: workspaceRoot,
+          tool_name: 'Write',
+          tool_input: {
+            file_path: 'src/worker.ts',
+            content: violatingCode,
+          },
+        },
+        { agent: 'claude' },
+      );
+      assert.equal(hookRes.exitCode, 0);
+      assert.equal(hookRes.decision, 'deny');
+    }
+
+    const beliefBefore = getSharedBeliefStatus(workspaceRoot);
+    assert.equal(beliefBefore.pivotActive, true);
+    assert.equal(beliefBefore.maxStreakCount, 3);
+
+    // 2. Controller WITHOUT a configured local/BYOK proposer -> renders COURAGE PIVOT card + setup hint
+    const unconfiguredController = new KytinExtensionController({
+      workspaceRoot,
+      extensionPath: extRoot,
+      globalState: new InMemoryGlobalState(),
+      configPath: path.join(configDir, 'config.json'),
+      vaultPath: path.join(configDir, 'secrets.vault'),
+      masterKeyPath: path.join(configDir, 'vault.key'),
+      fetchImpl: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+    });
+    assert.equal(unconfiguredController.isProposerConfigured(), false);
+
+    const unconfModel = await unconfiguredController.getSidebarViewModel();
+    assert.equal(unconfModel.proposerConfigured, false);
+    assert.ok(unconfModel.lastBlockedViolation);
+    assert.equal(unconfModel.lastBlockedViolation?.streakCount, 3);
+    assert.equal(unconfModel.lastBlockedViolation?.pivotTriggered, true);
+
+    const unconfDoc = new VirtualDomDocument();
+    const unconfActions: unknown[] = [];
+    mountSidebarDom(unconfDoc, unconfDoc.root, unconfModel, (a) => unconfActions.push(a));
+
+    const pivotCard = unconfDoc.root.querySelector?.('[data-courage-pivot="true"]');
+    assert.ok(pivotCard, 'Sidebar must render [data-courage-pivot="true"] card');
+    assert.equal(pivotCard?.getAttribute('data-streak-count'), '3');
+
+    const pivotTitle = unconfDoc.root.querySelector?.('.kytin-pivot-title');
+    assert.match(pivotTitle?.textContent ?? '', /COURAGE PIVOT • 3× Blocked \[no_eval_in_worker\]/);
+
+    const setupHint = unconfDoc.root.querySelector?.('[data-autofix-setup-hint="true"]');
+    assert.ok(setupHint, 'Unconfigured Auto-Fix must render clear setup hint');
+    assert.match(
+      setupHint?.textContent ?? '',
+      /Connect a local model or BYOK key in Settings to enable Auto-Fix/,
+    );
+
+    const unconfAutoFixBtn = unconfDoc.root.querySelector?.('[data-action="autoFixSetupRequired"]');
+    assert.ok(unconfAutoFixBtn, 'Unconfigured Auto-Fix button must carry data-action="autoFixSetupRequired"');
+    unconfAutoFixBtn?.dispatchEvent?.('click');
+    assert.deepEqual(unconfActions, [{ type: 'openSettings' }]);
+
+    // 3. Controller WITH configured BDI runtime -> active Auto-Fix button repairs violation, checkpoints, & signs Ed25519 receipt
+    let stepSeq = 0;
+    const mockAutoFixRuntime: IKytinBdiRuntime = {
+      async health() {
+        return {
+          status: 'ok',
+          version: '0.3.2',
+          diana_os_core_online: true,
+          diana_os_core_status: 'online',
+          bwrap_available: false,
+          sandbox_backend: 'subprocess_rlimit',
+          supported_backends: ['mock'],
+          capabilities: ['policy_evaluate'],
+        };
+      },
+      async listInvariants(wsId) {
+        return { workspace_id: wsId, count: 0, invariants: [] as InvariantItem[] };
+      },
+      async lockInvariant(wsId, req): Promise<LockInvariantResponse> {
+        return {
+          workspace_id: wsId,
+          committed: false,
+          verified: true,
+          preview: {
+            statement: req.statement ?? req.rule ?? 'fix',
+            declarations: req.declarations ?? [],
+            tracked_premises: [],
+            target_state: 'true',
+            formal_repr: 'true',
+            resin_dsl: {},
+            solver_verdict: 'SAT',
+            unsat_core: [],
+            core_hash: null,
+          },
+          invariant: null,
+          receipt: null,
+        };
+      },
+      async evaluatePolicy(wsId): Promise<EvaluatePolicyResponse> {
+        return {
+          workspace_id: wsId,
+          evaluated_at: new Date().toISOString(),
+          recommended_policy: 'SYMBOLIC_REVISE',
+          cbf_admissible: true,
+          viability: {
+            v_score: 1.0,
+            admissible: true,
+            cbf_forward_invariant: true,
+            margins: { test: 1.0 },
+            vram_ratio: 0.1,
+          },
+          policy_ranking: [
+            {
+              action: 'SYMBOLIC_REVISE',
+              g_score: -1.0,
+              probability: 1.0,
+              cbf_admissible: true,
+            },
+          ],
+          courage_pivot_triggered: false,
+          trigger_reason: null,
+        };
+      },
+      async startCertifyJob(wsId): Promise<CertifyJobResponse> {
+        const nowIso = new Date().toISOString();
+        const viability = {
+          viability_v: 1.0,
+          is_viable: true,
+          bottleneck_margin: 'test',
+          margins: { test: 1.0 },
+          cbf_admissible: true,
+          cbf_unsat_core: [] as string[],
+        };
+        const receipt: WriteGateReceipt = {
+          receipt_id: 'rcpt_sidebar_autofix_001',
+          frame_id: 'frame_ext_fix_1',
+          root_cause_id: 'no_eval_in_worker',
+          job_id: 'job_ext_fix_1',
+          workspace_id: wsId,
+          solver_verdict: 'SAT',
+          empirical_verified: true,
+          residual_tension: 0,
+          patch_sha256: '0'.repeat(64),
+          viability,
+          issued_at: nowIso,
+          approved_at: nowIso,
+        };
+        return {
+          job_id: 'job_ext_fix_1',
+          workspace_id: wsId,
+          root_cause_id: 'no_eval_in_worker',
+          status: 'ready_for_approval',
+          fsm_state: 'DREAM_REM',
+          verdict: 'SAT',
+          elimination_tension: 0,
+          viability,
+          efe_rankings: [],
+          unsat_core: [],
+          core_hash: null,
+          anti_shortcut_alert: null,
+          probe_request: null,
+          courage_pivot: null,
+          sandbox: null,
+          receipt_ready: true,
+          receipt,
+          event_count: 1,
+        };
+      },
+      async *streamJobEvents(wsId, jobId): AsyncIterable<CertifierStreamEvent> {
+        yield {
+          seq: 1,
+          job_id: jobId,
+          workspace_id: wsId,
+          event_type: 'receipt_ready',
+          fsm_state: 'DREAM_REM',
+          verdict: 'SAT',
+          receipt_ready: true,
+          timestamp: new Date().toISOString(),
+        };
+      },
+      async submitProbeAnswer(wsId): Promise<CertifyJobResponse> {
+        return this.startCertifyJob(wsId, {});
+      },
+      async approveJob(wsId, jobId): Promise<ApproveJobResponse> {
+        const nowIso = new Date().toISOString();
+        const receipt: WriteGateReceipt = {
+          receipt_id: 'rcpt_sidebar_autofix_001',
+          frame_id: 'frame_ext_fix_1',
+          root_cause_id: 'no_eval_in_worker',
+          job_id: jobId,
+          workspace_id: wsId,
+          solver_verdict: 'SAT',
+          empirical_verified: true,
+          residual_tension: 0,
+          patch_sha256: '0'.repeat(64),
+          viability: {
+            viability_v: 1.0,
+            is_viable: true,
+            bottleneck_margin: 'test',
+            margins: { test: 1.0 },
+            cbf_admissible: true,
+            cbf_unsat_core: [],
+          },
+          issued_at: nowIso,
+          approved_at: nowIso,
+        };
+        return {
+          job_id: jobId,
+          workspace_id: wsId,
+          status: 'approved',
+          developer_id: 'kytin_sidebar_autofix',
+          approved_at: nowIso,
+          receipt,
+          receipt_sha256: '0'.repeat(64),
+          committed_invariant: null,
+          pr_badge_markdown: 'badge',
+        };
+      },
+      async enterSleep(req) {
+        return {
+          state: 'CERTIFY_SLEEP',
+          scope: 'workspace',
+          workspace_id: req?.workspace_id ?? null,
+          vram_unloaded: true,
+          wal_flushed: true,
+          active_jobs_remaining: 0,
+          vram_ratio: 0.0,
+        };
+      },
+      async proposeAgentStep(req: ProposerStepRequest) {
+        stepSeq += 1;
+        if (stepSeq === 1 && !req.allowedTools.includes('draft_patch')) {
+          return {
+            reasoning: 'Inspect src/worker.ts before patching.',
+            hypothesis: { claim: 'Read src/worker.ts', rationale: 'Locate eval call.' },
+            toolCall: { name: 'read_file', args: { path: 'src/worker.ts' } },
+          };
+        }
+        return {
+          reasoning: 'Replace eval(code) with JSON.parse(code) via surgical search/replace hunk.',
+          hypothesis: {
+            claim: 'Replace eval with JSON.parse',
+            rationale: 'Satisfy no_eval_in_worker rule cleanly.',
+          },
+          toolCall: {
+            name: 'draft_patch',
+            args: {
+              operations: [
+                {
+                  op: 'modify',
+                  path: 'src/worker.ts',
+                  edits: [
+                    {
+                      search: '  return eval(code);',
+                      replace: '  return JSON.parse(code);',
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        };
+      },
+      async streamChatTurn() {
+        return { markdown: 'ok', planDraft: null };
+      },
+      async executeGuardedCommand(req) {
+        return {
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+          durationMs: 1,
+          truncated: false,
+          command: req.command,
+        };
+      },
+    };
+
+    const configuredController = new KytinExtensionController({
+      workspaceRoot,
+      extensionPath: extRoot,
+      globalState: new InMemoryGlobalState(),
+      configPath: path.join(configDir, 'config.json'),
+      vaultPath: path.join(configDir, 'secrets.vault'),
+      masterKeyPath: path.join(configDir, 'vault.key'),
+      bdiRuntime: mockAutoFixRuntime,
+    });
+    assert.equal(configuredController.isProposerConfigured(), true);
+
+    const confModel = await configuredController.getSidebarViewModel();
+    assert.equal(confModel.proposerConfigured, true);
+
+    const confDoc = new VirtualDomDocument();
+    const confActions: unknown[] = [];
+    mountSidebarDom(confDoc, confDoc.root, confModel, (a) => confActions.push(a));
+    assert.equal(
+      confDoc.root.querySelector?.('[data-autofix-setup-hint="true"]'),
+      null,
+      'Setup hint must not render when proposer is configured',
+    );
+    const activeAutoFixBtn = confDoc.root.querySelector?.('[data-action="autoFixViolation"]');
+    assert.ok(activeAutoFixBtn, 'Active Auto-Fix button must render when proposer is configured');
+    activeAutoFixBtn?.dispatchEvent?.('click');
+    assert.equal(confActions.length, 1);
+    assert.equal((confActions[0] as { type: string }).type, 'autoFixViolation');
+
+    const fixResult = await configuredController.autoFixBlockedViolation({
+      file: 'src/worker.ts',
+      invariantId: 'no_eval_in_worker',
+      line: 2,
+    });
+    assert.equal(fixResult.fixed, true);
+    assert.ok(fixResult.preFixCheckpointId, 'Auto-Fix must capture pre-fix dirty-tree checkpoint');
+    assert.equal(fixResult.receiptId, 'rcpt_sidebar_autofix_001');
+    assert.match(fs.readFileSync(path.join(workspaceRoot, 'src', 'worker.ts'), 'utf8'), /JSON\.parse\(code\)/);
+    assert.equal(verifyReceiptLedger(workspaceRoot).valid, true);
+
+    const postFixModel = await configuredController.getSidebarViewModel();
+    assert.equal(postFixModel.triLock.state, 'certified');
+    assert.equal(getSharedBeliefStatus(workspaceRoot).activeStreaks.length, 0);
+
+    // 4. Verify Clear Pivot resets active streaks cleanly
+    for (let i = 0; i < 2; i += 1) {
+      evaluateAgentPreToolUse(
+        {
+          cwd: workspaceRoot,
+          tool_name: 'Write',
+          tool_input: { file_path: 'src/worker.ts', content: violatingCode },
+        },
+        { agent: 'claude' },
+      );
+    }
+    assert.equal(getSharedBeliefStatus(workspaceRoot).pivotActive, true);
+    const cleared = configuredController.clearViolationPivot('src/worker.ts');
+    assert.equal(cleared.clearedCount, 1);
+    assert.equal(getSharedBeliefStatus(workspaceRoot).pivotActive, false);
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
