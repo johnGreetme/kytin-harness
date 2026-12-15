@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  appendKytinLiveEvent,
   assertOutboundUrlAllowed,
   BeliefLedger,
   buildManifestDiff,
@@ -67,7 +68,7 @@ import {
 
 export const KYTIN_MCP_DEFAULT_PROTOCOL_VERSION = '2026-07-28';
 export const KYTIN_MCP_SERVER_NAME = 'kytin-harness';
-export const KYTIN_MCP_SERVER_VERSION = '0.1.1';
+export const KYTIN_MCP_SERVER_VERSION = '0.2.0';
 
 export interface McpToolDefinition {
   readonly name: string;
@@ -632,14 +633,35 @@ export class KytinMcpServer {
       );
     }
 
+    appendKytinLiveEvent(workspaceRoot, {
+      source: 'mcp',
+      engineState: 'verifying_rules',
+      summary: `MCP certifying ${manifest.operations.length} file operation(s)...`,
+    });
+
     const activeBlocks = parsedResin.blocks.filter((b) => !b.deprecated);
     const hardBlocks = activeBlocks.filter((b) => b.severity === 'hard');
     const hardViolations =
       hardBlocks.length > 0 && candidateFiles.length > 0
-        ? evaluateResinPredicates(hardBlocks, candidateFiles)
+        ? evaluateResinPredicates(hardBlocks, candidateFiles, { workspaceRoot })
         : [];
 
     if (hardViolations.length > 0) {
+      const firstV = hardViolations[0]!;
+      appendKytinLiveEvent(workspaceRoot, {
+        source: 'mcp',
+        engineState: 'blocked',
+        failingJaw: 1,
+        summary: `MCP blocked [${firstV.invariantId}] at ${firstV.filePath}:${firstV.line}`,
+        violation: {
+          invariantId: firstV.invariantId,
+          file: firstV.filePath,
+          line: firstV.line,
+          rule: firstV.rule,
+          predicateKind: firstV.predicateKind,
+          matchedText: firstV.matchedText,
+        },
+      });
       return makeToolResult(
         {
           verdict: 'UNSAT',

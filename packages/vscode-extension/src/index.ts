@@ -314,6 +314,27 @@ export async function activate(context: vscodeTypes.ExtensionContext): Promise<v
               await vscode.window.showTextDocument(doc);
               break;
             }
+            case 'inferRulesFromDocs':
+              await vscode.commands.executeCommand('kytin.inferRulesFromDocs');
+              break;
+            case 'enforceAgentHooks':
+              await vscode.commands.executeCommand('kytin.installAgentHooks');
+              break;
+            case 'openViolationLocation': {
+              const targetAbs = path.resolve(workspaceFolder, msg.file);
+              if (fs.existsSync(targetAbs)) {
+                const line0 = Math.max(0, (msg.line || 1) - 1);
+                const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(targetAbs));
+                await vscode.window.showTextDocument(doc, {
+                  selection: new vscode.Range(line0, 0, line0, 0),
+                });
+              }
+              break;
+            }
+            case 'dismissLastViolation':
+              controller.dismissLastViolation();
+              await refreshSidebarView();
+              break;
             case 'rollbackLastCheckpoint':
               await vscode.commands.executeCommand('kytin.rollbackLastCheckpoint');
               break;
@@ -399,7 +420,65 @@ export async function activate(context: vscodeTypes.ExtensionContext): Promise<v
         'Kytin: Added kytin.kytin-harness to .vscode/extensions.json.',
       );
     }),
+    vscode.commands.registerCommand('kytin.installAgentHooks', async () => {
+      const installed = controller.enforceLocalAgentHooks();
+      await refreshSidebarView();
+      void vscode.window.showInformationMessage(
+        `Kytin: Enforced local PreToolUse hooks (${installed.map((i) => i.agent).join(', ')}).`,
+      );
+    }),
+    vscode.commands.registerCommand('kytin.inferRulesFromDocs', async () => {
+      const res = await controller.inferWorkspaceRules();
+      await refreshSidebarView();
+      if (fs.existsSync(res.path)) {
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(res.path));
+        await vscode.window.showTextDocument(doc);
+      }
+      void vscode.window.showInformationMessage(
+        `Kytin: Inferred ${res.inferredCount} rule(s) into .kytin/invariants.resin.`,
+      );
+    }),
   );
+
+  // 6.5 Live FileSystemWatcher for external `kytin hook-eval` / `kytin mcp` / `.resin` updates
+  const createWatcher = (
+    vscode.workspace as typeof vscodeTypes.workspace & {
+      createFileSystemWatcher?: typeof vscodeTypes.workspace.createFileSystemWatcher;
+    }
+  ).createFileSystemWatcher;
+  if (typeof createWatcher === 'function') {
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleLiveRefresh = (): void => {
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer);
+      }
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        void refreshSidebarView();
+      }, 80);
+    };
+
+    try {
+      const watcher = createWatcher.call(
+        vscode.workspace,
+        '**/.kytin/{runtime/live-events.jsonl,invariants.resin,receipts/ledger-index.json}',
+      );
+      watcher.onDidChange(scheduleLiveRefresh);
+      watcher.onDidCreate(scheduleLiveRefresh);
+      watcher.onDidDelete(scheduleLiveRefresh);
+      context.subscriptions.push({
+        dispose: () => {
+          if (debounceTimer !== null) {
+            clearTimeout(debounceTimer);
+            debounceTimer = null;
+          }
+          watcher.dispose();
+        },
+      });
+    } catch {
+      // Ignore if host fork lacks glob FileSystemWatcher support
+    }
+  }
 
   // 7. Auto-launch 4-step Onboarding Wizard once on fresh install
   const bootResult = controller.boot();

@@ -1,4 +1,4 @@
-name: Kytin CI Gate
+name: Kytin Certified PR Gate
 
 on:
   pull_request:
@@ -10,13 +10,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: johnGreetme/kytin-harness@v0.2.0
         with:
-          node-version: "20.18.2"
-      - run: npx --yes @kytin/cli engine install
-      - name: Run Kytin CI Gate
-        run: >-
-          npx --yes @kytin/cli ci-gate
-          --base-ref "origin/${{ github.base_ref }}"
-          --markdown-summary
-          --json-out kytin-ci-report.json
+          verify-ledger: true

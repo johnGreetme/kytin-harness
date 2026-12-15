@@ -32,6 +32,12 @@ import {
 import type { ResolvedCliServices } from '../context.js';
 import { createAnsiPalette, renderHeroBanner } from '../ui/format.js';
 import { getBooleanFlag, getStringFlag, type ParsedCliArgs } from '../ui/io.js';
+import {
+  installAgentHooks,
+  parseHookAgentsFlag,
+  uninstallAgentHooks,
+  type HookInstallScope,
+} from './agentHooks.js';
 
 export async function runDemoCommand(
   args: ParsedCliArgs,
@@ -314,8 +320,22 @@ export async function runHooksCommand(
   const asJson = getBooleanFlag(args.flags, 'json');
   const c = createAnsiPalette(services.io.colorEnabled);
 
+  const rawAgentsFlag =
+    getStringFlag(args.flags, 'agents') ??
+    (getBooleanFlag(args.flags, 'agents') ? 'all' : undefined);
+  const includeGitFlag = getBooleanFlag(args.flags, 'git');
+  const rawScope = (getStringFlag(args.flags, 'scope') ?? 'local').toLowerCase();
+  const scope: HookInstallScope = rawScope === 'project' ? 'project' : 'local';
+  const cliPathFlag = getStringFlag(args.flags, 'cli-path');
+
+  const agentTargets = parseHookAgentsFlag(rawAgentsFlag);
+  const manageAgents = agentTargets.length > 0;
+  const manageGit = !manageAgents || includeGitFlag;
+
   const gitDir = path.join(workspaceDir, '.git');
-  if (!fs.existsSync(gitDir)) {
+  const hasGitDir = fs.existsSync(gitDir);
+
+  if (manageGit && !manageAgents && !hasGitDir) {
     const msg = `Not a Git repository (missing .git directory at ${workspaceDir}).`;
     if (asJson) {
       services.io.stdout(`${JSON.stringify({ ok: false, error: msg }, null, 2)}\n`);
@@ -329,32 +349,70 @@ export async function runHooksCommand(
   const prePushPath = path.join(hooksDir, 'pre-push');
 
   if (sub === 'install') {
-    fs.mkdirSync(hooksDir, { recursive: true });
-    const existing = fs.existsSync(prePushPath) ? fs.readFileSync(prePushPath, 'utf8') : '';
-    const cleaned = stripKytinHookBlock(existing).trimEnd();
-    const block = buildPrePushHookBlock();
-    const nextContent = cleaned
-      ? `${cleaned}\n\n${block}\n`
-      : `#!/usr/bin/env sh\nset -e\n\n${block}\n`;
+    const installedAgentHooks = manageAgents
+      ? installAgentHooks({
+          workspaceRoot: workspaceDir,
+          agents: agentTargets,
+          scope,
+          cliScriptPath: cliPathFlag ?? null,
+        })
+      : [];
 
-    fs.writeFileSync(prePushPath, nextContent, { encoding: 'utf8', mode: 0o755 });
-    try {
-      fs.chmodSync(prePushPath, 0o755);
-    } catch {
-      // Ignore chmod on Windows
+    let gitInstalled = false;
+    if (manageGit && hasGitDir) {
+      fs.mkdirSync(hooksDir, { recursive: true });
+      const existing = fs.existsSync(prePushPath) ? fs.readFileSync(prePushPath, 'utf8') : '';
+      const cleaned = stripKytinHookBlock(existing).trimEnd();
+      const block = buildPrePushHookBlock();
+      const nextContent = cleaned
+        ? `${cleaned}\n\n${block}\n`
+        : `#!/usr/bin/env sh\nset -e\n\n${block}\n`;
+
+      fs.writeFileSync(prePushPath, nextContent, { encoding: 'utf8', mode: 0o755 });
+      try {
+        fs.chmodSync(prePushPath, 0o755);
+      } catch {
+        // Ignore chmod on Windows
+      }
+      gitInstalled = true;
     }
 
     if (asJson) {
-      services.io.stdout(`${JSON.stringify({ ok: true, action: 'installed', hookPath: prePushPath }, null, 2)}\n`);
+      services.io.stdout(
+        `${JSON.stringify(
+          {
+            ok: true,
+            action: 'installed',
+            ...(gitInstalled ? { hookPath: prePushPath } : {}),
+            ...(manageAgents ? { scope, agentHooks: installedAgentHooks } : {}),
+          },
+          null,
+          2,
+        )}\n`,
+      );
     } else {
-      services.io.stdout(`${c.green('✓')} Installed Kytin pre-push hook at ${prePushPath}\n`);
+      if (gitInstalled) {
+        services.io.stdout(`${c.green('✓')} Installed Kytin pre-push hook at ${prePushPath}\n`);
+      }
+      for (const rec of installedAgentHooks) {
+        services.io.stdout(
+          `${c.green('✓')} Installed ${c.bold(rec.agent)} PreToolUse hook (${rec.scope}) at ${rec.configPath}\n`,
+        );
+      }
     }
     return 0;
   }
 
   if (sub === 'uninstall') {
+    const agentUninstall = manageAgents
+      ? uninstallAgentHooks({
+          workspaceRoot: workspaceDir,
+          agents: agentTargets,
+        })
+      : null;
+
     let removed = false;
-    if (fs.existsSync(prePushPath)) {
+    if (manageGit && hasGitDir && fs.existsSync(prePushPath)) {
       const existing = fs.readFileSync(prePushPath, 'utf8');
       if (existing.includes(KYTIN_HOOK_START_MARKER)) {
         const remaining = stripKytinHookBlock(existing).trim();
@@ -368,11 +426,34 @@ export async function runHooksCommand(
     }
 
     if (asJson) {
-      services.io.stdout(`${JSON.stringify({ ok: true, action: 'uninstalled', removed, hookPath: prePushPath }, null, 2)}\n`);
-    } else {
       services.io.stdout(
-        `${c.green('✓')} ${removed ? `Removed Kytin pre-push hook from ${prePushPath}` : 'No Kytin pre-push hook was installed.'}\n`,
+        `${JSON.stringify(
+          {
+            ok: true,
+            action: 'uninstalled',
+            removed,
+            ...(manageGit ? { hookPath: prePushPath } : {}),
+            ...(agentUninstall ? { agentHooks: agentUninstall.removedRecords } : {}),
+          },
+          null,
+          2,
+        )}\n`,
       );
+    } else {
+      if (manageGit && hasGitDir) {
+        services.io.stdout(
+          `${c.green('✓')} ${removed ? `Removed Kytin pre-push hook from ${prePushPath}` : 'No Kytin pre-push hook was installed.'}\n`,
+        );
+      }
+      if (agentUninstall) {
+        for (const rec of agentUninstall.removedRecords) {
+          if (rec.removed) {
+            services.io.stdout(
+              `${c.green('✓')} Removed ${c.bold(rec.agent)} PreToolUse hook from ${rec.configPath}\n`,
+            );
+          }
+        }
+      }
     }
     return 0;
   }

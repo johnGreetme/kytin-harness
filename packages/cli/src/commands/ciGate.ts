@@ -26,6 +26,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  appendKytinLiveEvent,
   evaluateResinPredicates,
   normalizePosixPath,
   parseResinFile,
@@ -438,12 +439,16 @@ export async function runCiGateCommand(
 
   const hardViolations =
     resinParseErrors.length === 0 && hardInvariants.length > 0 && nonDeletedCandidates.length > 0
-      ? evaluateResinPredicates(hardInvariants, nonDeletedCandidates)
+      ? evaluateResinPredicates(hardInvariants, nonDeletedCandidates, {
+          workspaceRoot: workspaceDir,
+        })
       : [];
 
   const advisoryWarnings =
     resinParseErrors.length === 0 && advisoryInvariants.length > 0 && nonDeletedCandidates.length > 0
-      ? evaluateResinPredicates(advisoryInvariants, nonDeletedCandidates)
+      ? evaluateResinPredicates(advisoryInvariants, nonDeletedCandidates, {
+          workspaceRoot: workspaceDir,
+        })
       : [];
 
   for (const hv of hardViolations) {
@@ -665,6 +670,30 @@ export async function runCiGateCommand(
     for (const reason of failureReasons) {
       io.stderr(`  • ${reason}\n`);
     }
+  }
+
+  if (hardViolations.length > 0) {
+    const firstHv = hardViolations[0]!;
+    appendKytinLiveEvent(workspaceDir, {
+      source: 'cli',
+      engineState: 'blocked',
+      failingJaw: 1,
+      summary: `CI Gate blocked [${firstHv.invariantId}] at ${firstHv.filePath}:${firstHv.line}`,
+      violation: {
+        invariantId: firstHv.invariantId,
+        file: firstHv.filePath,
+        line: firstHv.line,
+        rule: firstHv.rule,
+        predicateKind: firstHv.predicateKind,
+        matchedText: firstHv.matchedText,
+      },
+    });
+  } else if (passed) {
+    appendKytinLiveEvent(workspaceDir, {
+      source: 'cli',
+      engineState: 'certified',
+      summary: `CI Gate passed (${changedFilePaths.length} file(s), ${activeInvariants.length} rule(s))`,
+    });
   }
 
   return passed ? 0 : 1;

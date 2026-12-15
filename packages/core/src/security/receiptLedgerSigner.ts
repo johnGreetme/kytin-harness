@@ -25,6 +25,7 @@ import {
 } from '../common/types.js';
 import { stripForbiddenSecretFields } from './routingConfigStore.js';
 import type { DeviceEd25519Keypair, KytinSecretVault } from './secretVault.js';
+import { ensureKytinGitignoreSync } from '../workspace/kytinGitignore.js';
 
 export const GENESIS_PREV_RECEIPT_HASH = 'GENESIS';
 export const RECEIPTS_SUBDIR = path.join('.kytin', 'receipts');
@@ -856,6 +857,7 @@ export class KytinReceiptLedgerSigner {
       const persistedObj = stripTransientPathFields(signedEnvelope);
       const envelopeSha256 = computeSignedEnvelopeChainSha256(persistedObj);
       if (workspaceExistsOnDisk && index) {
+        ensureKytinGitignoreSync(resolvedRoot);
         writeAtomicUtf8File(receiptFilePath, `${JSON.stringify(persistedObj, null, 2)}\n`, 0o644);
 
         const nextIndex: PersistedLedgerIndex = {
@@ -1012,6 +1014,7 @@ export class KytinReceiptLedgerSigner {
       const persistedObj = stripTransientPathFields(tombstoneEnvelope);
       const envelopeSha256 = computeSignedEnvelopeChainSha256(persistedObj);
       if (workspaceExistsOnDisk && index) {
+        ensureKytinGitignoreSync(resolvedRoot);
         writeAtomicUtf8File(receiptFilePath, `${JSON.stringify(persistedObj, null, 2)}\n`, 0o644);
 
         const nextIndex: PersistedLedgerIndex = {

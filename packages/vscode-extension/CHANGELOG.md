@@ -2,6 +2,16 @@
 
 All notable changes to the **Kytin Harness** extension are documented in this file.
 
+## [0.2.0] - 2026-12-15
+
+### Added
+
+- **Mandatory `PreToolUse` Agent Hooks (`kytin hook-eval` & `kytin hooks install --agents`):** Low-overhead lazy fast-path evaluator simulating candidate post-edit buffers in memory before disk writes across **Google Antigravity** (`.agents/hooks.json`), **Claude Code** (`.claude/settings.local.json` / `.claude/settings.json`), and **Cursor** (`.cursor/hooks.json` with `failClosed: true`), plus 1-click **`Kytin: Enforce Pre-Write Agent Hooks`**.
+- **Self-Tampering Governance-Path Lock:** Hard-blocks autonomous agent edits or shell redirections into `.kytin/invariants.resin`, `.kytin/receipts/**`, `.git/hooks/**`, and agent hook configs, paired with automatic `.kytin/.gitignore` management.
+- **Real-Time Tri-Lock Sidebar Stream & Clickable Violation Cards:** Concurrent-safe, secret-scrubbed `.kytin/runtime/live-events.jsonl` ring with debounced `FileSystemWatcher` updates and 1-click **`Open File:Line`** jumps when external agents hit a rule violation.
+- **Structural `.resin` Predicates, Policy Packs & `kytin rules infer`:** Single-pass extension-aware comment lexer (`ignore_comments: true` preserving line numbers, URLs, regexes, template literals, and JS/TS `#privateField`), `forbid_secret_literal`, `forbid_layer_import` (with `tsconfig.json` `baseUrl`/`paths` resolution), `max_lines`, built-in `@kytin/*` policy packs (`zero-secrets`, `ts-strict-safety`, `web-security`, `clean-layers`), and `kytin rules infer [--write]` compiling `CLAUDE.md` / `.cursorrules` / `GEMINI.md` into provenance-commented `.resin` rules.
+- **1-Line Reusable GitHub Action (`action.yml`):** Zero-npm-dependency composite PR gate (`uses: johnGreetme/kytin-harness@v0.2.0`) verifying standalone SHA-256 artifacts, `.resin` rules, and Ed25519 receipt ledgers with `$GITHUB_STEP_SUMMARY` verdicts.
+
 ## [0.1.1] - 2026-12-15
 
 ### Fixed

@@ -24,6 +24,16 @@
 //     require_pattern: "export\\s+"
 //   }
 
+import {
+  detectSecretLiteralsInSource,
+  getBuiltInResinPack,
+  loadTsconfigPathAliases,
+  normalizeBuiltInPackName,
+  resolveImportedLayerPaths,
+  stripSourceCommentsPreservingLines,
+  type TsconfigLayerResolutionConfig,
+} from './resinStructural.js';
+
 export type ResinSeverity = 'hard' | 'advisory';
 
 export type ResinDiagnosticSeverity = 'error' | 'warning';
@@ -32,6 +42,9 @@ export type ResinPredicateKind =
   | 'forbid_pattern'
   | 'require_pattern'
   | 'forbid_import'
+  | 'forbid_layer_import'
+  | 'forbid_secret_literal'
+  | 'max_lines'
   | 'expr';
 
 export interface ResinDiagnostic {
@@ -42,10 +55,12 @@ export interface ResinDiagnostic {
     | 'RESIN_UNCLOSED_ATTRIBUTES'
     | 'RESIN_UNKNOWN_ATTRIBUTE'
     | 'RESIN_UNKNOWN_FIELD'
+    | 'RESIN_UNKNOWN_INCLUDE'
     | 'RESIN_DUPLICATE_FIELD'
     | 'RESIN_INVALID_SEVERITY'
     | 'RESIN_INVALID_REGEX'
     | 'RESIN_INVALID_EXPR'
+    | 'RESIN_INVALID_MAX_LINES'
     | 'RESIN_MISSING_RULE'
     | 'RESIN_EMPTY_RULE'
     | 'RESIN_DUPLICATE_ID'
@@ -70,10 +85,15 @@ export interface ResinInvariantBlock {
   readonly forbidPatterns: readonly string[];
   readonly requirePatterns: readonly string[];
   readonly forbidImports: readonly string[];
+  readonly forbidLayerImports: readonly string[];
+  readonly forbidSecretLiteral: boolean;
+  readonly maxLines: number | null;
+  readonly ignoreComments: boolean;
   readonly expr: string | null;
   readonly hasDeterministicPredicates: boolean;
   readonly deprecated: boolean;
   readonly supersedes: string | null;
+  readonly fromInclude?: string | null;
   readonly startLineNumber: number;
   readonly startColumn: number;
   readonly endLineNumber: number;
@@ -85,6 +105,8 @@ export interface ResinInvariantBlock {
 
 export interface ResinParseResult {
   readonly blocks: readonly ResinInvariantBlock[];
+  readonly declaredBlocks?: readonly ResinInvariantBlock[];
+  readonly includes?: readonly string[];
   readonly diagnostics: readonly ResinDiagnostic[];
   readonly valid: boolean;
 }
@@ -144,6 +166,14 @@ export interface ResinInvariantDraftInput {
   readonly require_pattern?: string | readonly string[] | null;
   readonly forbidImports?: string | readonly string[] | null;
   readonly forbid_import?: string | readonly string[] | null;
+  readonly forbidLayerImports?: string | readonly string[] | null;
+  readonly forbid_layer_import?: string | readonly string[] | null;
+  readonly forbidSecretLiteral?: boolean;
+  readonly forbid_secret_literal?: boolean;
+  readonly maxLines?: number | null;
+  readonly max_lines?: number | null;
+  readonly ignoreComments?: boolean;
+  readonly ignore_comments?: boolean;
   readonly expr?: string | null;
   readonly deprecated?: boolean;
   readonly supersedes?: string | null;
@@ -174,6 +204,14 @@ export interface ResinPredicateInvariantInput {
   readonly require_pattern?: string | readonly string[] | null;
   readonly forbidImports?: string | readonly string[] | null;
   readonly forbid_import?: string | readonly string[] | null;
+  readonly forbidLayerImports?: string | readonly string[] | null;
+  readonly forbid_layer_import?: string | readonly string[] | null;
+  readonly forbidSecretLiteral?: boolean;
+  readonly forbid_secret_literal?: boolean;
+  readonly maxLines?: number | null;
+  readonly max_lines?: number | null;
+  readonly ignoreComments?: boolean;
+  readonly ignore_comments?: boolean;
   readonly expr?: string | null;
 }
 
@@ -226,12 +264,18 @@ export function computeHasDeterministicPredicates(input: {
   readonly forbidPatterns?: readonly string[];
   readonly requirePatterns?: readonly string[];
   readonly forbidImports?: readonly string[];
+  readonly forbidLayerImports?: readonly string[];
+  readonly forbidSecretLiteral?: boolean;
+  readonly maxLines?: number | null;
   readonly expr?: string | null;
 }): boolean {
   return (
     (input.forbidPatterns?.length ?? 0) > 0 ||
     (input.requirePatterns?.length ?? 0) > 0 ||
     (input.forbidImports?.length ?? 0) > 0 ||
+    (input.forbidLayerImports?.length ?? 0) > 0 ||
+    Boolean(input.forbidSecretLiteral) ||
+    (typeof input.maxLines === 'number' && input.maxLines >= 1) ||
     Boolean(input.expr && input.expr.trim().length > 0)
   );
 }
@@ -1220,6 +1264,10 @@ const KNOWN_RESIN_FIELDS = new Set<string>([
   'forbid_pattern',
   'require_pattern',
   'forbid_import',
+  'forbid_layer_import',
+  'forbid_secret_literal',
+  'max_lines',
+  'ignore_comments',
   'expr',
   'supersedes',
   'deprecated',
@@ -1277,9 +1325,71 @@ function validateRegexToken(
   }
 }
 
-export function parseResinFile(source: string): ResinParseResult {
+export interface ParseResinOptions {
+  readonly expandIncludes?: boolean;
+  readonly resolveInclude?: (spec: string) => string | null;
+}
+
+function draftToSyntheticIncludedBlock(
+  draft: ResinInvariantDraftInput,
+  includeSpec: string,
+  lineNum: number,
+  colNum: number,
+): ResinInvariantBlock {
+  const forbidPatterns = normalizeStringListInput(draft.forbidPatterns, draft.forbid_pattern);
+  const requirePatterns = normalizeStringListInput(draft.requirePatterns, draft.require_pattern);
+  const forbidImports = normalizeStringListInput(draft.forbidImports, draft.forbid_import);
+  const forbidLayerImports = normalizeStringListInput(
+    draft.forbidLayerImports,
+    draft.forbid_layer_import,
+  );
+  const forbidSecretLiteral = Boolean(draft.forbidSecretLiteral ?? draft.forbid_secret_literal);
+  const rawMax = draft.maxLines ?? draft.max_lines ?? null;
+  const maxLines = typeof rawMax === 'number' && rawMax >= 1 ? Math.floor(rawMax) : null;
+  const ignoreComments = Boolean(draft.ignoreComments ?? draft.ignore_comments);
+  const expr = draft.expr?.trim() || null;
+
+  return {
+    id: sanitizeResinIdentifier(draft.id),
+    scope: draft.scope?.trim() || null,
+    severity: draft.severity === 'advisory' ? 'advisory' : 'hard',
+    rule: draft.rule.trim(),
+    forbidPatterns,
+    requirePatterns,
+    forbidImports,
+    forbidLayerImports,
+    forbidSecretLiteral,
+    maxLines,
+    ignoreComments,
+    expr,
+    hasDeterministicPredicates: computeHasDeterministicPredicates({
+      forbidPatterns,
+      requirePatterns,
+      forbidImports,
+      forbidLayerImports,
+      forbidSecretLiteral,
+      maxLines,
+      expr,
+    }),
+    deprecated: Boolean(draft.deprecated),
+    supersedes: draft.supersedes?.trim() || null,
+    fromInclude: includeSpec,
+    startLineNumber: lineNum,
+    startColumn: colNum,
+    endLineNumber: lineNum,
+    endColumn: colNum,
+    idLineNumber: lineNum,
+    idStartColumn: colNum,
+    idEndColumn: colNum,
+  };
+}
+
+export function parseResinFile(source: string, options?: ParseResinOptions): ResinParseResult {
   const { tokens, diagnostics } = tokenizeResin(source);
-  const blocks: ResinInvariantBlock[] = [];
+  const declaredBlocks: ResinInvariantBlock[] = [];
+  const includedBlocks: ResinInvariantBlock[] = [];
+  const includes: string[] = [];
+  const expandIncludes = options?.expandIncludes ?? true;
   let cursor = 0;
 
   const peek = (offset = 0): Token => tokens[Math.min(cursor + offset, tokens.length - 1)]!;
@@ -1305,7 +1415,7 @@ export function parseResinFile(source: string): ResinParseResult {
   };
 
   const parseStringOrStringArrayField = (
-    fieldName: 'forbid_pattern' | 'require_pattern' | 'forbid_import',
+    fieldName: 'forbid_pattern' | 'require_pattern' | 'forbid_import' | 'forbid_layer_import',
     invId: string,
   ): Token[] => {
     const collected: Token[] = [];
@@ -1501,6 +1611,99 @@ export function parseResinFile(source: string): ResinParseResult {
     }
 
     const kwTok = peek();
+    if (
+      kwTok.kind === 'ident' &&
+      kwTok.value === 'include' &&
+      !attrState.deprecated &&
+      attrState.supersedes === null
+    ) {
+      next();
+      const incTok = peek();
+      if (incTok.kind !== 'string') {
+        diagnostics.push({
+          code: 'RESIN_SYNTAX_ERROR',
+          severity: 'error',
+          message:
+            'Expected quoted pack or file specifier after `include` (e.g., `include "@kytin/zero-secrets"`).',
+          startLineNumber: incTok.line,
+          startColumn: incTok.col,
+          endLineNumber: incTok.endLine,
+          endColumn: incTok.endCol,
+        });
+        if (incTok.kind !== 'eof') {
+          next();
+        }
+        continue;
+      }
+      next();
+      const rawSpec = incTok.value.trim();
+      if (!rawSpec) {
+        diagnostics.push({
+          code: 'RESIN_UNKNOWN_INCLUDE',
+          severity: 'error',
+          message: '`include` target must not be empty.',
+          startLineNumber: incTok.line,
+          startColumn: incTok.col,
+          endLineNumber: incTok.endLine,
+          endColumn: incTok.endCol,
+        });
+        continue;
+      }
+
+      if (rawSpec.startsWith('@kytin/')) {
+        const pack = getBuiltInResinPack(rawSpec);
+        if (!pack) {
+          diagnostics.push({
+            code: 'RESIN_UNKNOWN_INCLUDE',
+            severity: 'error',
+            message: `Unknown built-in policy pack "${rawSpec}". Available packs: \`@kytin/zero-secrets\`, \`@kytin/ts-strict-safety\`, \`@kytin/web-security\`, \`@kytin/clean-layers\`.`,
+            startLineNumber: incTok.line,
+            startColumn: incTok.col,
+            endLineNumber: incTok.endLine,
+            endColumn: incTok.endCol,
+          });
+          continue;
+        }
+        if (!includes.includes(pack.id)) {
+          includes.push(pack.id);
+          if (expandIncludes) {
+            for (const draft of pack.blocks) {
+              includedBlocks.push(
+                draftToSyntheticIncludedBlock(draft, pack.id, kwTok.line, kwTok.col),
+              );
+            }
+          }
+        }
+      } else {
+        if (!includes.includes(rawSpec)) {
+          includes.push(rawSpec);
+        }
+        if (expandIncludes && options?.resolveInclude) {
+          const extSource = options.resolveInclude(rawSpec);
+          if (extSource === null) {
+            diagnostics.push({
+              code: 'RESIN_UNKNOWN_INCLUDE',
+              severity: 'error',
+              message: `Unable to resolve included .resin file "${rawSpec}".`,
+              startLineNumber: incTok.line,
+              startColumn: incTok.col,
+              endLineNumber: incTok.endLine,
+              endColumn: incTok.endCol,
+            });
+          } else {
+            const subParsed = parseResinFile(extSource, { expandIncludes: true });
+            for (const subBlk of subParsed.blocks) {
+              includedBlocks.push({
+                ...subBlk,
+                fromInclude: rawSpec,
+              });
+            }
+          }
+        }
+      }
+      continue;
+    }
+
     if (kwTok.kind !== 'ident' || kwTok.value !== 'invariant') {
       diagnostics.push({
         code: 'RESIN_SYNTAX_ERROR',
@@ -1565,6 +1768,10 @@ export function parseResinFile(source: string): ResinParseResult {
     const forbidPatterns: string[] = [];
     const requirePatterns: string[] = [];
     const forbidImports: string[] = [];
+    const forbidLayerImports: string[] = [];
+    let forbidSecretLiteral = false;
+    let maxLines: number | null = null;
+    let ignoreComments = false;
     let expr: string | null = null;
 
     const seenFields = new Set<string>();
@@ -1740,6 +1947,73 @@ export function parseResinFile(source: string): ResinParseResult {
             forbidImports.push(cleanImp);
           }
         }
+      } else if (fieldTok.value === 'forbid_layer_import') {
+        const strTokens = parseStringOrStringArrayField('forbid_layer_import', invId);
+        for (const st of strTokens) {
+          const cleanGlob = st.value.trim();
+          if (!cleanGlob) {
+            diagnostics.push({
+              code: 'RESIN_SYNTAX_ERROR',
+              severity: 'error',
+              message: `Field \`forbid_layer_import\` in invariant "${invId}" must not contain empty layer globs.`,
+              startLineNumber: st.line,
+              startColumn: st.col,
+              endLineNumber: st.endLine,
+              endColumn: st.endCol,
+              invariantId: invId,
+            });
+          } else {
+            forbidLayerImports.push(cleanGlob);
+          }
+        }
+      } else if (
+        fieldTok.value === 'forbid_secret_literal' ||
+        fieldTok.value === 'ignore_comments'
+      ) {
+        if (
+          (valTok.kind === 'ident' || valTok.kind === 'string') &&
+          (valTok.value === 'true' || valTok.value === 'false')
+        ) {
+          next();
+          if (fieldTok.value === 'forbid_secret_literal') {
+            forbidSecretLiteral = valTok.value === 'true';
+          } else {
+            ignoreComments = valTok.value === 'true';
+          }
+        } else {
+          diagnostics.push({
+            code: 'RESIN_SYNTAX_ERROR',
+            severity: 'error',
+            message: `Field \`${fieldTok.value}\` in invariant "${invId}" must be \`true\` or \`false\`.`,
+            startLineNumber: valTok.line,
+            startColumn: valTok.col,
+            endLineNumber: valTok.endLine,
+            endColumn: valTok.endCol,
+            invariantId: invId,
+          });
+          if (valTok.kind !== 'rbrace' && valTok.kind !== 'eof') {
+            next();
+          }
+        }
+      } else if (fieldTok.value === 'max_lines') {
+        if (valTok.kind === 'number' && /^[1-9][0-9]*$/.test(valTok.value)) {
+          next();
+          maxLines = Number.parseInt(valTok.value, 10);
+        } else {
+          diagnostics.push({
+            code: 'RESIN_INVALID_MAX_LINES',
+            severity: 'error',
+            message: `Field \`max_lines\` in invariant "${invId}" must be a positive integer (e.g., \`max_lines: 400\`).`,
+            startLineNumber: valTok.line,
+            startColumn: valTok.col,
+            endLineNumber: valTok.endLine,
+            endColumn: valTok.endCol,
+            invariantId: invId,
+          });
+          if (valTok.kind !== 'rbrace' && valTok.kind !== 'eof') {
+            next();
+          }
+        }
       } else if (fieldTok.value === 'expr') {
         if (valTok.kind === 'string') {
           next();
@@ -1875,6 +2149,9 @@ export function parseResinFile(source: string): ResinParseResult {
       forbidPatterns,
       requirePatterns,
       forbidImports,
+      forbidLayerImports,
+      forbidSecretLiteral,
+      maxLines,
       expr,
     });
 
@@ -1899,10 +2176,13 @@ export function parseResinFile(source: string): ResinParseResult {
             forbidPatterns,
             requirePatterns,
             forbidImports,
+            forbidLayerImports,
+            forbidSecretLiteral,
+            maxLines,
             expr,
           });
 
-    blocks.push({
+    declaredBlocks.push({
       id: invId,
       scope,
       severity,
@@ -1910,10 +2190,15 @@ export function parseResinFile(source: string): ResinParseResult {
       forbidPatterns,
       requirePatterns,
       forbidImports,
+      forbidLayerImports,
+      forbidSecretLiteral,
+      maxLines,
+      ignoreComments,
       expr,
       hasDeterministicPredicates,
       deprecated,
       supersedes,
+      fromInclude: null,
       startLineNumber: kwTok.line,
       startColumn: kwTok.col,
       endLineNumber: endTok.endLine,
@@ -1925,7 +2210,7 @@ export function parseResinFile(source: string): ResinParseResult {
   }
 
   const byId = new Map<string, ResinInvariantBlock>();
-  for (const blk of blocks) {
+  for (const blk of declaredBlocks) {
     if (byId.has(blk.id)) {
       diagnostics.push({
         code: 'RESIN_DUPLICATE_ID',
@@ -1941,6 +2226,17 @@ export function parseResinFile(source: string): ResinParseResult {
       byId.set(blk.id, blk);
     }
   }
+
+  const blocks: ResinInvariantBlock[] = [];
+  const emittedIncludedIds = new Set<string>();
+  for (const incBlk of includedBlocks) {
+    if (!byId.has(incBlk.id) && !emittedIncludedIds.has(incBlk.id)) {
+      emittedIncludedIds.add(incBlk.id);
+      blocks.push(incBlk);
+      byId.set(incBlk.id, incBlk);
+    }
+  }
+  blocks.push(...declaredBlocks);
 
   const reportedCycleMembers = new Set<string>();
   for (const blk of blocks) {
@@ -2002,6 +2298,8 @@ export function parseResinFile(source: string): ResinParseResult {
   const hasError = diagnostics.some((d) => d.severity === 'error');
   return {
     blocks,
+    declaredBlocks,
+    includes,
     diagnostics,
     valid: !hasError,
   };
@@ -2012,6 +2310,9 @@ function synthesizePredicateFallbackRule(input: {
   readonly forbidPatterns: readonly string[];
   readonly requirePatterns: readonly string[];
   readonly forbidImports: readonly string[];
+  readonly forbidLayerImports?: readonly string[];
+  readonly forbidSecretLiteral?: boolean;
+  readonly maxLines?: number | null;
   readonly expr: string | null;
 }): string {
   const parts: string[] = [];
@@ -2023,6 +2324,15 @@ function synthesizePredicateFallbackRule(input: {
   }
   if (input.forbidImports.length > 0) {
     parts.push(`forbid import ${input.forbidImports.join(', ')}`);
+  }
+  if (input.forbidLayerImports && input.forbidLayerImports.length > 0) {
+    parts.push(`forbid layer import ${input.forbidLayerImports.join(', ')}`);
+  }
+  if (input.forbidSecretLiteral) {
+    parts.push('forbid hardcoded secret literals');
+  }
+  if (typeof input.maxLines === 'number' && input.maxLines >= 1) {
+    parts.push(`max ${input.maxLines} lines`);
   }
   if (input.expr) {
     parts.push(`satisfy ${input.expr}`);
@@ -2248,83 +2558,12 @@ interface ExtractedImportOccurrence {
   readonly line: number;
 }
 
-function blankCommentsPreservingNewlines(content: string): string {
-  const chars = content.split('');
-  let i = 0;
-  const len = chars.length;
-
-  while (i < len) {
-    const ch = chars[i]!;
-    if (ch === '"' || ch === "'" || ch === '`') {
-      const quote = ch;
-      i += 1;
-      while (i < len) {
-        if (chars[i] === '\\') {
-          i += 2;
-          continue;
-        }
-        if (chars[i] === quote) {
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === '/' && chars[i + 1] === '/') {
-      while (i < len && chars[i] !== '\n') {
-        chars[i] = ' ';
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === '/' && chars[i + 1] === '*') {
-      chars[i] = ' ';
-      chars[i + 1] = ' ';
-      i += 2;
-      while (i < len) {
-        if (chars[i] === '*' && chars[i + 1] === '/') {
-          chars[i] = ' ';
-          chars[i + 1] = ' ';
-          i += 2;
-          break;
-        }
-        if (chars[i] !== '\n') {
-          chars[i] = ' ';
-        }
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === '#') {
-      let bol = i - 1;
-      let onlyWsBefore = true;
-      while (bol >= 0 && chars[bol] !== '\n') {
-        if (chars[bol] !== ' ' && chars[bol] !== '\t') {
-          onlyWsBefore = false;
-          break;
-        }
-        bol -= 1;
-      }
-      if (onlyWsBefore) {
-        while (i < len && chars[i] !== '\n') {
-          chars[i] = ' ';
-          i += 1;
-        }
-        continue;
-      }
-    }
-    i += 1;
-  }
-
-  return chars.join('');
-}
-
 function extractImportsFromSource(
   content: string,
   lineStarts: readonly number[],
+  filePath?: string,
 ): ExtractedImportOccurrence[] {
-  const scrubbed = blankCommentsPreservingNewlines(content);
+  const scrubbed = stripSourceCommentsPreservingLines(content, filePath);
   const rawMatches: Array<{
     offset: number;
     specifier: string;
@@ -2457,11 +2696,17 @@ function normalizeCandidateFiles(
     }));
 }
 
+export interface EvaluateResinPredicatesOptions {
+  readonly workspaceRoot?: string | null;
+  readonly tsconfig?: TsconfigLayerResolutionConfig | null;
+}
+
 /**
  * Pure, zero-dependency deterministic predicate evaluator for `.kytin/invariants.resin`.
  *
- * Evaluates `forbid_pattern`, `require_pattern`, `forbid_import`, and `expr` across
- * `candidateFiles`, honoring `scope` path/glob matching and skipping `[deprecated]` rules.
+ * Evaluates `forbid_pattern`, `require_pattern`, `forbid_import`, `forbid_layer_import`,
+ * `forbid_secret_literal`, `max_lines`, and `expr` across `candidateFiles`, honoring `scope`
+ * path/glob matching, extension-aware comment stripping, and skipping `[deprecated]` rules.
  */
 export function evaluateResinPredicates(
   invariants: readonly ResinPredicateInvariantInput[] | ResinParseResult | string,
@@ -2469,6 +2714,7 @@ export function evaluateResinPredicates(
     | readonly ResinCandidateFileInput[]
     | Readonly<Record<string, string>>
     | ReadonlyMap<string, string>,
+  options?: EvaluateResinPredicatesOptions,
 ): ResinPredicateViolation[] {
   const blocks: readonly ResinPredicateInvariantInput[] =
     typeof invariants === 'string'
@@ -2479,18 +2725,40 @@ export function evaluateResinPredicates(
 
   const files = normalizeCandidateFiles(candidateFiles);
   const violations: ResinPredicateViolation[] = [];
+  let resolvedTsconfig: TsconfigLayerResolutionConfig | null | undefined = options?.tsconfig;
+
+  const getTsconfig = (): TsconfigLayerResolutionConfig | null => {
+    if (resolvedTsconfig === undefined) {
+      resolvedTsconfig = loadTsconfigPathAliases(options?.workspaceRoot);
+    }
+    return resolvedTsconfig ?? null;
+  };
 
   const preparedFiles = files.map((file) => {
     const lineStarts = buildLineStarts(file.content);
+    const actualLineCount =
+      file.content.length === 0
+        ? 0
+        : file.content.endsWith('\n')
+          ? Math.max(1, lineStarts.length - 1)
+          : lineStarts.length;
+    let cachedScrubbed: string | null = null;
     let cachedImports: ExtractedImportOccurrence[] | null = null;
     return {
       filePath: file.filePath,
       content: file.content,
       vars: file.vars,
       lineStarts,
+      actualLineCount,
+      getScrubbed: (): string => {
+        if (cachedScrubbed === null) {
+          cachedScrubbed = stripSourceCommentsPreservingLines(file.content, file.filePath);
+        }
+        return cachedScrubbed;
+      },
       getImports: (): ExtractedImportOccurrence[] => {
         if (cachedImports === null) {
-          cachedImports = extractImportsFromSource(file.content, lineStarts);
+          cachedImports = extractImportsFromSource(file.content, lineStarts, file.filePath);
         }
         return cachedImports;
       },
@@ -2505,12 +2773,28 @@ export function evaluateResinPredicates(
     const forbidPatterns = normalizeStringListInput(inv.forbidPatterns, inv.forbid_pattern);
     const requirePatterns = normalizeStringListInput(inv.requirePatterns, inv.require_pattern);
     const forbidImports = normalizeStringListInput(inv.forbidImports, inv.forbid_import);
+    const forbidLayerImports = normalizeStringListInput(
+      inv.forbidLayerImports,
+      inv.forbid_layer_import,
+    );
+    const forbidSecretLiteral = Boolean(
+      inv.forbidSecretLiteral ?? inv.forbid_secret_literal ?? false,
+    );
+    const rawMaxLines = inv.maxLines ?? inv.max_lines ?? null;
+    const maxLines =
+      typeof rawMaxLines === 'number' && Number.isFinite(rawMaxLines) && rawMaxLines >= 1
+        ? Math.floor(rawMaxLines)
+        : null;
+    const ignoreComments = Boolean(inv.ignoreComments ?? inv.ignore_comments ?? false);
     const exprText = inv.expr?.trim() || null;
 
     if (
       forbidPatterns.length === 0 &&
       requirePatterns.length === 0 &&
       forbidImports.length === 0 &&
+      forbidLayerImports.length === 0 &&
+      !forbidSecretLiteral &&
+      maxLines === null &&
       exprText === null
     ) {
       continue;
@@ -2523,6 +2807,9 @@ export function evaluateResinPredicates(
         forbidPatterns,
         requirePatterns,
         forbidImports,
+        forbidLayerImports,
+        forbidSecretLiteral,
+        maxLines,
         expr: exprText,
       });
 
@@ -2553,11 +2840,13 @@ export function evaluateResinPredicates(
         continue;
       }
 
+      const targetText = ignoreComments ? file.getScrubbed() : file.content;
+
       for (const { regex } of compiledForbidRegexes) {
         regex.lastIndex = 0;
-        let match = regex.exec(file.content);
+        let match = regex.exec(targetText);
         while (match !== null) {
-          const matchedText = match[0];
+          const matchedText = file.content.slice(match.index, match.index + match[0].length);
           const line = offsetToLineNumber(file.lineStarts, match.index);
           violations.push({
             invariantId: inv.id,
@@ -2567,18 +2856,18 @@ export function evaluateResinPredicates(
             matchedText,
             rule: ruleText,
           });
-          if (matchedText.length === 0) {
+          if (match[0].length === 0) {
             regex.lastIndex += 1;
-            if (regex.lastIndex > file.content.length) {
+            if (regex.lastIndex > targetText.length) {
               break;
             }
           }
-          match = regex.exec(file.content);
+          match = regex.exec(targetText);
         }
       }
 
       for (const { pattern, regex } of compiledRequireRegexes) {
-        if (!regex.test(file.content)) {
+        if (!regex.test(targetText)) {
           violations.push({
             invariantId: inv.id,
             predicateKind: 'require_pattern',
@@ -2609,9 +2898,66 @@ export function evaluateResinPredicates(
         }
       }
 
+      if (forbidLayerImports.length > 0) {
+        const imports = file.getImports();
+        const tsconfig = getTsconfig();
+        for (const imp of imports) {
+          const resolvedLayerCandidates = resolveImportedLayerPaths(
+            file.filePath,
+            imp.specifier,
+            tsconfig,
+          );
+          let hitLayer = false;
+          for (const layerGlob of forbidLayerImports) {
+            if (
+              resolvedLayerCandidates.some((candPath) => matchesResinScope(layerGlob, candPath))
+            ) {
+              violations.push({
+                invariantId: inv.id,
+                predicateKind: 'forbid_layer_import',
+                filePath: file.filePath,
+                line: imp.line,
+                matchedText: `${imp.matchedText} -> ${layerGlob}`,
+                rule: ruleText,
+              });
+              hitLayer = true;
+              break;
+            }
+          }
+          if (hitLayer) {
+            continue;
+          }
+        }
+      }
+
+      if (forbidSecretLiteral) {
+        const secrets = detectSecretLiteralsInSource(file.content, file.filePath);
+        for (const sec of secrets) {
+          violations.push({
+            invariantId: inv.id,
+            predicateKind: 'forbid_secret_literal',
+            filePath: file.filePath,
+            line: sec.line,
+            matchedText: sec.redactedMatch,
+            rule: ruleText,
+          });
+        }
+      }
+
+      if (maxLines !== null && file.actualLineCount > maxLines) {
+        violations.push({
+          invariantId: inv.id,
+          predicateKind: 'max_lines',
+          filePath: file.filePath,
+          line: maxLines + 1,
+          matchedText: `${file.actualLineCount} lines > max_lines (${maxLines})`,
+          rule: ruleText,
+        });
+      }
+
       if (exprAst && exprText && exprRequiredVars) {
         const env: Record<string, ResinExprValue> = {
-          line_count: file.lineStarts.length,
+          line_count: file.actualLineCount,
           char_count: file.content.length,
           is_empty: file.content.trim().length === 0,
           file_path: file.filePath,
@@ -2883,6 +3229,10 @@ function blockToDraftInput(blk: ResinInvariantBlock): ResinInvariantDraftInput {
     forbidPatterns: blk.forbidPatterns,
     requirePatterns: blk.requirePatterns,
     forbidImports: blk.forbidImports,
+    forbidLayerImports: blk.forbidLayerImports,
+    forbidSecretLiteral: blk.forbidSecretLiteral,
+    maxLines: blk.maxLines,
+    ignoreComments: blk.ignoreComments,
     expr: blk.expr,
     deprecated: blk.deprecated,
     supersedes: blk.supersedes,
@@ -2908,6 +3258,14 @@ export function formatResinBlock(input: ResinInvariantDraftInput): string {
   lines.push(`  severity: ${sev}`);
   lines.push(`  rule: "${escapeResinString(input.rule.trim())}"`);
 
+  if (input.ignoreComments ?? input.ignore_comments) {
+    lines.push('  ignore_comments: true');
+  }
+
+  if (input.forbidSecretLiteral ?? input.forbid_secret_literal) {
+    lines.push('  forbid_secret_literal: true');
+  }
+
   const forbidPatLine = formatStringOrArrayField(
     'forbid_pattern',
     normalizeStringListInput(input.forbidPatterns, input.forbid_pattern),
@@ -2932,6 +3290,19 @@ export function formatResinBlock(input: ResinInvariantDraftInput): string {
     lines.push(forbidImpLine);
   }
 
+  const forbidLayerLine = formatStringOrArrayField(
+    'forbid_layer_import',
+    normalizeStringListInput(input.forbidLayerImports, input.forbid_layer_import),
+  );
+  if (forbidLayerLine) {
+    lines.push(forbidLayerLine);
+  }
+
+  const rawMax = input.maxLines ?? input.max_lines;
+  if (typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 1) {
+    lines.push(`  max_lines: ${Math.floor(rawMax)}`);
+  }
+
   if (input.expr && input.expr.trim()) {
     lines.push(`  expr: "${escapeResinString(input.expr.trim())}"`);
   }
@@ -2943,13 +3314,64 @@ export function formatResinBlock(input: ResinInvariantDraftInput): string {
 export function formatResinFile(
   blocks: readonly ResinInvariantDraftInput[],
   headerComment = '# Kytin Harness Locked Project Rules (.kytin/invariants.resin)',
+  includes: readonly string[] = [],
 ): string {
   const header = headerComment.trim();
+  const includeLines = includes
+    .map((inc) => inc.trim())
+    .filter((inc) => inc.length > 0)
+    .map((inc) => `include "${escapeResinString(inc)}"`);
   const formattedBlocks = blocks.map((b) => formatResinBlock(b));
-  if (formattedBlocks.length === 0) {
-    return `${header}\n`;
+
+  const sections: string[] = [header];
+  if (includeLines.length > 0) {
+    sections.push(includeLines.join('\n'));
   }
-  return `${header}\n\n${formattedBlocks.join('\n\n')}\n`;
+  if (formattedBlocks.length > 0) {
+    sections.push(formattedBlocks.join('\n\n'));
+  }
+  return `${sections.join('\n\n')}\n`;
+}
+
+export function addResinPolicyPackToSource(
+  existingSource: string,
+  packName: string,
+): {
+  readonly nextSource: string;
+  readonly added: boolean;
+  readonly packId: string;
+} {
+  const normalizedPack = normalizeBuiltInPackName(packName);
+  const pack = getBuiltInResinPack(normalizedPack);
+  if (!pack) {
+    throw new Error(
+      `Unknown policy pack "${packName}". Available packs: @kytin/zero-secrets, @kytin/ts-strict-safety, @kytin/web-security, @kytin/clean-layers.`,
+    );
+  }
+
+  const parsed = parseResinFile(existingSource);
+  const currentIncludes = [...(parsed.includes ?? [])];
+  if (currentIncludes.includes(pack.id)) {
+    return {
+      nextSource: existingSource,
+      added: false,
+      packId: pack.id,
+    };
+  }
+
+  const nextIncludes = [...currentIncludes, pack.id];
+  const declared = (parsed.declaredBlocks ?? parsed.blocks.filter((b) => !b.fromInclude)).map(
+    (b) => blockToDraftInput(b),
+  );
+  return {
+    nextSource: formatResinFile(
+      declared,
+      '# Kytin Harness Locked Project Rules (.kytin/invariants.resin)',
+      nextIncludes,
+    ),
+    added: true,
+    packId: pack.id,
+  };
 }
 
 export function upsertResinInvariant(
@@ -2966,8 +3388,17 @@ export function upsertResinInvariant(
   const hasDraftRequirePat =
     draft.requirePatterns !== undefined || draft.require_pattern !== undefined;
   const hasDraftForbidImp = draft.forbidImports !== undefined || draft.forbid_import !== undefined;
+  const hasDraftForbidLayer =
+    draft.forbidLayerImports !== undefined || draft.forbid_layer_import !== undefined;
+  const hasDraftSecretLit =
+    draft.forbidSecretLiteral !== undefined || draft.forbid_secret_literal !== undefined;
+  const hasDraftMaxLines = draft.maxLines !== undefined || draft.max_lines !== undefined;
+  const hasDraftIgnoreComments =
+    draft.ignoreComments !== undefined || draft.ignore_comments !== undefined;
 
-  for (const blk of parsed.blocks) {
+  const sourceBlocks = parsed.declaredBlocks ?? parsed.blocks.filter((b) => !b.fromInclude);
+
+  for (const blk of sourceBlocks) {
     if (blk.id === cleanId) {
       if (!replaced) {
         nextDrafts.push({
@@ -2984,6 +3415,16 @@ export function upsertResinInvariant(
           forbidImports: hasDraftForbidImp
             ? normalizeStringListInput(draft.forbidImports, draft.forbid_import)
             : blk.forbidImports,
+          forbidLayerImports: hasDraftForbidLayer
+            ? normalizeStringListInput(draft.forbidLayerImports, draft.forbid_layer_import)
+            : blk.forbidLayerImports,
+          forbidSecretLiteral: hasDraftSecretLit
+            ? Boolean(draft.forbidSecretLiteral ?? draft.forbid_secret_literal)
+            : blk.forbidSecretLiteral,
+          maxLines: hasDraftMaxLines ? (draft.maxLines ?? draft.max_lines ?? null) : blk.maxLines,
+          ignoreComments: hasDraftIgnoreComments
+            ? Boolean(draft.ignoreComments ?? draft.ignore_comments)
+            : blk.ignoreComments,
           expr: draft.expr !== undefined ? draft.expr : blk.expr,
           deprecated: draft.deprecated ?? blk.deprecated,
           supersedes: draft.supersedes !== undefined ? draft.supersedes : blk.supersedes,
@@ -3004,13 +3445,24 @@ export function upsertResinInvariant(
       forbidPatterns: normalizeStringListInput(draft.forbidPatterns, draft.forbid_pattern),
       requirePatterns: normalizeStringListInput(draft.requirePatterns, draft.require_pattern),
       forbidImports: normalizeStringListInput(draft.forbidImports, draft.forbid_import),
+      forbidLayerImports: normalizeStringListInput(
+        draft.forbidLayerImports,
+        draft.forbid_layer_import,
+      ),
+      forbidSecretLiteral: Boolean(draft.forbidSecretLiteral ?? draft.forbid_secret_literal),
+      maxLines: draft.maxLines ?? draft.max_lines ?? null,
+      ignoreComments: Boolean(draft.ignoreComments ?? draft.ignore_comments),
       expr: draft.expr ?? null,
       deprecated: draft.deprecated ?? false,
       supersedes: draft.supersedes ?? null,
     });
   }
 
-  return formatResinFile(nextDrafts);
+  return formatResinFile(
+    nextDrafts,
+    '# Kytin Harness Locked Project Rules (.kytin/invariants.resin)',
+    parsed.includes ?? [],
+  );
 }
 
 export function markResinInvariantDeprecated(

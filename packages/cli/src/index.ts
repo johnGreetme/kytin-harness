@@ -11,6 +11,7 @@ import { runChatReplCommand } from './commands/chatRepl.js';
 import { runCiGateCommand } from './commands/ciGate.js';
 import { runDemoCommand, runHooksCommand } from './commands/demoAndHooks.js';
 import { runEngineInstallCommand } from './commands/engineInstall.js';
+import { runHookEvalFastFromStdio } from './commands/hookEvalFast.js';
 import {
   runDoctorCommand,
   runRollbackCommand,
@@ -38,11 +39,13 @@ import {
   type CliIo,
 } from './ui/io.js';
 
+export * from './commands/agentHooks.js';
 export * from './commands/chatRepl.js';
 export * from './commands/ciGate.js';
 export * from './commands/demoAndHooks.js';
 export * from './commands/engineInstall.js';
 export * from './commands/governance.js';
+export * from './commands/hookEvalFast.js';
 export * from './commands/initWizard.js';
 export * from './commands/recommendExtension.js';
 export * from './context.js';
@@ -64,6 +67,19 @@ export async function runKytinCli(
     }
 
     const primary = (parsed.positionals[0] ?? '').toLowerCase();
+    if (primary === 'hook-eval') {
+      const hasExplicitPayload =
+        parsed.flags.has('payload') || parsed.flags.has('input');
+      const stdinLine =
+        io && !hasExplicitPayload ? await effectiveIo.promptLine('') : undefined;
+      return await runHookEvalFastFromStdio(argv.slice(1), {
+        ...(stdinLine !== undefined ? { stdinText: stdinLine } : {}),
+        writeStdout: (t) => effectiveIo.stdout(t),
+        writeStderr: (t) => effectiveIo.stderr(t),
+        cwd: effectiveIo.cwd,
+      });
+    }
+
     if (getBooleanFlag(parsed.flags, 'help') || primary === 'help') {
       effectiveIo.stdout(renderCliHelp(effectiveIo.colorEnabled));
       return 0;

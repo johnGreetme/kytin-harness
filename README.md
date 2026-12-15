@@ -55,7 +55,7 @@ npx kytin demo
 ```
 
 ```text
-Kytin Harness v0.1.1 — Proof before disk.
+Kytin Harness v0.2.0 — Proof before disk.
 Deterministic verification for AI coding agents—in any editor.
 
 1. Locked Project Rule (.kytin/invariants.resin)
@@ -74,7 +74,11 @@ Deterministic verification for AI coding agents—in any editor.
 ```
 
 > [!TIP]
-> Want `kytin` available globally across all repositories on your machine? Run `npm link -w @kytin/cli` from the monorepo root, then run `kytin init` inside any project.
+> Want `kytin` available globally across all repositories on your machine? Run `npm link -w @kytin/cli` from the monorepo root, then bootstrap any repo in two commands:
+> ```bash
+> kytin rules infer --write                  # Compile CLAUDE.md / .cursorrules / GEMINI.md into .resin
+> kytin hooks install --agents all --scope local  # Enforce mandatory PreToolUse hooks locally
+> ```
 
 ---
 
@@ -93,7 +97,21 @@ Platform-specific packages (`darwin-arm64`, `linux-x64`, `win32-x64`) bundle the
   cursor --install-extension kytin.kytin-harness
   ```
 
-### 2. Claude Code, Antigravity Agent & Workspace MCP (`.mcp.json`)
+### 2. Mandatory `PreToolUse` Agent Hooks (`kytin hooks install --agents all`)
+
+MCP tools alone are voluntary—agents can skip them and call native `Edit`, `Write`, or `Bash` tools directly. `v0.2.0` closes that loop with **`kytin hook-eval`**, a low-overhead lazy `PreToolUse` interceptor that simulates post-edit buffers in memory before disk writes across **Google Antigravity** (`.agents/hooks.json`), **Claude Code** (`.claude/settings.local.json`), and **Cursor** (`.cursor/hooks.json` with `"failClosed": true`), backed by a **Self-Tampering Governance-Path Lock** protecting `.kytin/invariants.resin`, `.kytin/receipts/**`, `.git/hooks/**`, and hook configs:
+
+```bash
+# Enforce pre-write hooks locally (gitignored via .git/info/exclude so local paths never dirty git status)
+kytin hooks install --agents all --scope local
+
+# Or install portable team hooks into repository config files
+kytin hooks install --agents all --scope project
+```
+
+*(Inside VS Code / Antigravity / Cursor, you can also run **`Kytin: Enforce Pre-Write Agent Hooks`** in 1 click from `⌘⇧P` or the Kytin Sidebar.)*
+
+### 3. Claude Code, Antigravity Agent & Workspace MCP (`.mcp.json`)
 
 Connect Kytin's 10 verification tools (`kytin_certify_patch`, `kytin_apply_certified_manifest`, `kytin_guarded_shell`, etc.) to **Claude Code**, **Google Antigravity** (`~/.gemini/config/mcp_config.json`), **Cursor**, or **VS Code Copilot** over local `stdio` (`MCP 2026-07-28` with stateless Ed25519 `certificationHandle` tokens):
 
@@ -115,7 +133,7 @@ Or check `.mcp.json` into your repository root so every teammate gets determinis
 }
 ```
 
-### 3. Zed, JetBrains & Neovim (Native ACP v1 Agent)
+### 4. Zed, JetBrains & Neovim (Native ACP v1 Agent)
 
 Kytin speaks **Agent Client Protocol v1 (`JSON-RPC 2.0` over `stdio`)** natively via `kytin acp`—zero editor plugins required.
 
@@ -183,10 +201,20 @@ Full copy-paste configurations (including loopback Streamable HTTP `http://127.0
 
 ## Declarative Rules With Teeth (`.kytin/invariants.resin`)
 
-Write architectural and safety invariants once in `.kytin/invariants.resin`. Combine human-readable intent (`rule`) with zero-latency deterministic predicates (`forbid_pattern`, `require_pattern`, `forbid_import`, `expr`) scoped to exact files or globs:
+Bootstrap rules automatically from your existing `CLAUDE.md`, `.cursorrules`, `GEMINI.md`, or `AGENTS.md` via `kytin rules infer --write`, include curated `@kytin/*` policy packs (`@kytin/zero-secrets`, `@kytin/ts-strict-safety`, `@kytin/web-security`, `@kytin/clean-layers`), and combine human-readable intent (`rule`) with structural & comment-aware predicates (`forbid_secret_literal`, `forbid_layer_import` with `tsconfig.json` `paths` alias resolution, `max_lines`, `ignore_comments`, `forbid_pattern`, `require_pattern`, `forbid_import`, `expr`):
 
 ```hcl
 // .kytin/invariants.resin
+include "@kytin/zero-secrets"
+
+invariant clean_domain_layer {
+  scope: "src/domain/**/*.ts"
+  severity: hard
+  rule: "Domain modules must never import UI views or exceed 400 lines"
+  ignore_comments: true
+  forbid_layer_import: ["src/ui/**", "src/components/**"]
+  max_lines: 400
+}
 
 invariant no_overdraft {
   scope: "src/ledger/**/*.ts"
@@ -201,16 +229,9 @@ invariant pure_headless_core {
   scope: "packages/core/src/**/*.ts"
   severity: hard
   rule: "Headless runtime modules must never couple to VS Code APIs, eval, or node:vm"
+  ignore_comments: true
   forbid_import: ["vscode", "node:vm"]
   forbid_pattern: ["\\beval\\s*\\(", "new\\s+Function\\s*\\(", "\\bDOMException\\b"]
-}
-
-[deprecated, supersedes: legacy_innerhtml_check]
-invariant zero_webview_innerhtml {
-  scope: "packages/vscode-extension/src/**/*.ts"
-  severity: hard
-  rule: "Webview UI must use strict CSP nonces and DOM builders instead of innerHTML"
-  forbid_pattern: "\\binnerHTML\\b"
 }
 ```
 
@@ -268,31 +289,22 @@ Run multiple AI tasks concurrently without dirtying `main`. `kytin worktree laun
 
 ## Block Unverified AI Code in Pull Requests
 
-Enforce `.kytin/invariants.resin` and receipt ledger integrity on every Pull Request with `kytin ci-gate` (template included at [`templates/github-actions/kytin-ci-gate.yml`](./templates/github-actions/kytin-ci-gate.yml)):
+Drop 1-line deterministic `.resin` verification and Ed25519 receipt ledger auditing into any Pull Request workflow via [`action.yml`](./action.yml) (template at [`templates/github-actions/kytin-ci-gate.yml`](./templates/github-actions/kytin-ci-gate.yml)—downloads and SHA-256 verifies standalone release artifacts with zero npm registry dependency):
 
 ```yaml
-name: Kytin CI Gate
+name: Kytin Certified PR Gate
 on: [pull_request]
 
 jobs:
-  kytin-verify:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: johnGreetme/kytin-harness@v0.2.0
         with:
-          node-version: "22"
-      - name: Verify .resin Invariants & Ed25519 Receipt Ledger
-        run: |
-          git clone --depth 1 https://github.com/johnGreetme/kytin-harness.git /tmp/kytin-harness
-          npm --prefix /tmp/kytin-harness ci && npm --prefix /tmp/kytin-harness run build
-          node /tmp/kytin-harness/packages/cli/dist/bin.js engine install
-          node /tmp/kytin-harness/packages/cli/dist/bin.js ci-gate \
-            --base-ref "origin/${{ github.base_ref }}" \
-            --markdown-summary \
-            --json-out kytin-ci-report.json
+          verify-ledger: true
 ```
 
 ---
@@ -328,13 +340,16 @@ kytin ci-gate                      Headless pull-request verification & .resin g
 kytin mcp                          Start MCP server (--transport stdio|http --port 8911)
 kytin acp                          Start ACP v1 stdio agent (Zed, JetBrains, Cursor, Neovim)
 kytin rules check|sync|export      Validate, sync, or export .kytin/invariants.resin
+kytin rules infer [--write]        Compile CLAUDE.md / .cursorrules / GEMINI.md into .resin
+kytin rules add <pack>             Add @kytin/zero-secrets | ts-strict-safety | web-security | clean-layers
+kytin hooks install|uninstall      Enforce PreToolUse agent hooks (--agents all --scope local|project)
+kytin hook-eval                    Fast PreToolUse stdin/stdout evaluator (--agent antigravity|claude|cursor)
 kytin worktree launch|list|merge   Manage isolated parallel Git worktrees + 4-lock merges
 kytin rollback [receiptId]         1-click reverse-order rollback of a verified checkpoint
 kytin verify-ledger                Offline Ed25519 signature & hash-chain audit verifier
 kytin sleep                        Flush WAL and return local GPU memory to 0% VRAM
 kytin doctor                       Inspect 6-tier engine discovery, VRAM, Air-Gap & ledger
 kytin engine install               Install SHA-256 verified kytin-certifier native binary
-kytin hooks install|uninstall      Manage opt-in .git/hooks/pre-push verification hook
 ```
 
 </details>

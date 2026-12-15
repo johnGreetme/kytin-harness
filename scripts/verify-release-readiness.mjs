@@ -273,7 +273,16 @@ if (!fs.existsSync(extPkgPath)) {
       } else {
         const grammarRaw = fs.readFileSync(grammarAbs, 'utf8');
         JSON.parse(grammarRaw);
-        for (const kw of ['forbid_pattern', 'require_pattern', 'forbid_import', 'expr']) {
+        for (const kw of [
+          'forbid_pattern',
+          'require_pattern',
+          'forbid_import',
+          'forbid_layer_import',
+          'forbid_secret_literal',
+          'max_lines',
+          'ignore_comments',
+          'expr',
+        ]) {
           if (!grammarRaw.includes(kw)) {
             errors.push(`syntaxes/resin.tmLanguage.json missing predicate keyword "${kw}"`);
           }
@@ -329,8 +338,10 @@ for (const manifestRel of ['server.json', path.join('registry', 'kytin-harness.j
 }
 
 for (const workflowRel of [
+  'action.yml',
   path.join('templates', 'github-actions', 'kytin-ci-gate.yml'),
   path.join('.github', 'workflows', 'publish-extension.yml'),
+  path.join('.github', 'workflows', 'publish-npm.yml'),
 ]) {
   const absWf = path.join(repoRoot, workflowRel);
   if (!fs.existsSync(absWf) || fs.statSync(absWf).size === 0) {

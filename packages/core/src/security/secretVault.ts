@@ -25,6 +25,7 @@ import {
   type CloudBYOKProvider,
   type ProviderKeyStatus,
 } from '../common/types.js';
+import { scrubInlineSecretTokens } from '../common/liveEventBus.js';
 
 export class SecretVaultUnavailableError extends Error {
   public constructor(
@@ -92,7 +93,7 @@ export function redactSecretValue(
       }
     }
   }
-  return cleaned;
+  return scrubInlineSecretTokens(cleaned);
 }
 
 export type VaultProviderId = CloudBYOKProvider | 'openai_compatible' | (string & {});

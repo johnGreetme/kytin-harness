@@ -14,7 +14,7 @@ import {
   type WriteGateReceipt,
 } from '@kytin/core';
 
-export const KYTIN_CLI_VERSION = '0.1.1';
+export const KYTIN_CLI_VERSION = '0.2.0';
 export const KYTIN_HERO_SLOGAN = 'Proof before disk.';
 export const KYTIN_HERO_SUBHEADING =
   'Deterministic verification for AI coding agents—in any editor.';
@@ -70,13 +70,16 @@ export function renderCliHelp(colorEnabled: boolean): string {
     '',
     c.bold('WORKSPACE & GOVERNANCE'),
     '  kytin rules check|sync|export Validate, sync, or export .kytin/invariants.resin',
+    '  kytin rules infer [--write]   Compile CLAUDE.md / .cursorrules / GEMINI.md into .resin',
+    '  kytin rules add <pack>        Add @kytin/zero-secrets | ts-strict-safety | web-security | clean-layers',
+    '  kytin hooks install|uninstall Enforce PreToolUse agent hooks (--agents all --scope local|project)',
+    '  kytin hook-eval               Fast PreToolUse stdin/stdout evaluator (--agent antigravity|claude|cursor)',
     '  kytin worktree launch|list|merge|stop  Manage isolated parallel Git worktrees',
     '  kytin rollback [receiptId]    1-click rollback of a verified checkpoint',
     '  kytin verify-ledger           Offline Ed25519 signature & hash-chain audit verifier',
     '  kytin sleep                   Flush WAL and return local GPU memory to 0% VRAM',
     '  kytin doctor                  Inspect engine discovery, VRAM, Air-Gap, models & ledger',
     '  kytin engine install          Install SHA-256 verified kytin-certifier binary',
-    '  kytin hooks install|uninstall Manage opt-in .git/hooks/pre-push verification hook',
     '  kytin recommend-extension     Add kytin.kytin-harness to .vscode/extensions.json',
     '',
     c.bold('GLOBAL OPTIONS'),

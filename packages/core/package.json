@@ -1,9 +1,22 @@
 {
   "name": "@kytin/core",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Headless Sovereign Verification Runtime for Kytin Harness — Proof before disk.",
   "license": "MIT",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/johnGreetme/kytin-harness.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://kytinltd.com",
+  "bugs": {
+    "url": "https://github.com/johnGreetme/kytin-harness/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "engines": {
     "node": ">=20.18.2"
   },
@@ -25,6 +38,10 @@
     "./security": {
       "types": "./dist/security/index.d.ts",
       "import": "./dist/security/index.js"
+    },
+    "./hook-eval": {
+      "types": "./dist/security/agentHookEvaluator.d.ts",
+      "import": "./dist/security/agentHookEvaluator.js"
     },
     "./writegate": {
       "types": "./dist/writegate/index.d.ts",

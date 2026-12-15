@@ -68,6 +68,8 @@ export type SettingsWebviewAction =
       readonly endpointUrl: string;
     }
   | { readonly type: 'configureWorkspaceMcp' }
+  | { readonly type: 'enforceAgentHooks' }
+  | { readonly type: 'inferRulesFromDocs' }
   | { readonly type: 'copyAcpSetup' }
   | { readonly type: 'exportGithubCiGate' }
   | { readonly type: 'recommendExtensionToTeam' }
@@ -540,6 +542,8 @@ export function mountSettingsDom(
     const grid = doc.createElement('div');
     grid.classList.add('kytin-btn-grid');
     for (const btnSpec of [
+      { label: 'Enforce Pre-Write Agent Hooks (Local)', act: { type: 'enforceAgentHooks' as const } },
+      { label: 'Infer Rules from CLAUDE.md / .cursorrules', act: { type: 'inferRulesFromDocs' as const } },
       { label: 'Configure MCP in Workspace (.mcp.json)', act: { type: 'configureWorkspaceMcp' as const } },
       { label: 'Copy ACP Setup (Zed / JetBrains / Cursor)', act: { type: 'copyAcpSetup' as const } },
       { label: 'Export GitHub Actions ci-gate Workflow', act: { type: 'exportGithubCiGate' as const } },

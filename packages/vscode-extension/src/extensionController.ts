@@ -10,14 +10,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  ALL_HOOK_AGENTS,
   createBufferedCliIo,
+  installAgentHooks,
   recommendKytinExtension,
   runKytinCli,
   STARTER_RESIN_TEMPLATE,
+  type InstalledAgentHookRecord,
 } from '@kytin/cli';
 import {
   buildManifestDiff,
+  ensureKytinGitignoreSync,
   getSidecarDiagnostics,
+  inferResinFromWorkspace,
   KytinCheckpointService,
   KytinEngineClient,
   KytinReceiptLedgerSigner,
@@ -28,6 +33,7 @@ import {
   NodeKytinFs,
   normalizeAirGapAllowedLanCidrs,
   parseResinFile,
+  readLatestKytinLiveEvent,
   verifyReceiptLedger,
   type CloudBYOKProvider,
   type FileDiffPreview,
@@ -51,6 +57,7 @@ import type {
   SettingsWebviewAction,
 } from './views/settingsWebview.js';
 import type {
+  SidebarBlockedViolationBanner,
   SidebarContextualApproval,
   SidebarViewModel,
 } from './views/sidebarWebview.js';
@@ -93,7 +100,7 @@ export interface KytinExtensionControllerOptions {
   readonly onPickBinaryPath?: () => Promise<string | null>;
 }
 
-const GITHUB_ACTIONS_CI_WORKFLOW_TEMPLATE = `name: Kytin CI Gate
+const GITHUB_ACTIONS_CI_WORKFLOW_TEMPLATE = `name: Kytin Certified PR Gate
 
 on:
   pull_request:
@@ -105,16 +112,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: johnGreetme/kytin-harness@v0.2.0
         with:
-          node-version: "20.18.2"
-      - run: npx --yes @kytin/cli engine install
-      - name: Run Kytin CI Gate
-        run: >-
-          npx --yes @kytin/cli ci-gate
-          --base-ref "origin/\${{ github.base_ref }}"
-          --markdown-summary
-          --json-out kytin-ci-report.json
+          verify-ledger: true
 `;
 
 export class KytinExtensionController {
@@ -146,6 +146,7 @@ export class KytinExtensionController {
   private _pendingApproval: SidebarContextualApproval | null = null;
   private _settingsBanner: string | null = null;
   private _activeInspectedReceiptId: string | null = null;
+  private _dismissedLiveEventTimestamp: string | null = null;
 
   public constructor(options: KytinExtensionControllerOptions) {
     this.workspaceRoot = path.resolve(options.workspaceRoot);
@@ -209,6 +210,70 @@ export class KytinExtensionController {
   ): void {
     this._overrideEngineState = state;
     this._pendingApproval = pendingApproval;
+  }
+
+  public dismissLastViolation(): void {
+    const latest = readLatestKytinLiveEvent(this.workspaceRoot);
+    if (latest) {
+      this._dismissedLiveEventTimestamp = latest.timestamp;
+    }
+    if (this._overrideEngineState === 'blocked') {
+      this._overrideEngineState = null;
+    }
+  }
+
+  public enforceLocalAgentHooks(): readonly InstalledAgentHookRecord[] {
+    const bundledCliCandidate = path.join(this.extensionPath, 'dist', 'kytin-cli.mjs');
+    const cliScriptPath = fs.existsSync(bundledCliCandidate) ? bundledCliCandidate : null;
+    return installAgentHooks({
+      workspaceRoot: this.workspaceRoot,
+      agents: ALL_HOOK_AGENTS,
+      scope: 'local',
+      cliScriptPath,
+    });
+  }
+
+  public hasEnforcedAgentHooks(): boolean {
+    const candidates = [
+      path.join(this.workspaceRoot, '.agents', 'hooks.json'),
+      path.join(this.workspaceRoot, '.claude', 'settings.local.json'),
+      path.join(this.workspaceRoot, '.claude', 'settings.json'),
+      path.join(this.workspaceRoot, '.cursor', 'hooks.json'),
+    ];
+    for (const filePath of candidates) {
+      if (fs.existsSync(filePath)) {
+        try {
+          if (fs.readFileSync(filePath, 'utf8').includes('hook-eval --agent')) {
+            return true;
+          }
+        } catch {
+          // Ignore unreadable hook file
+        }
+      }
+    }
+    return false;
+  }
+
+  public async inferWorkspaceRules(): Promise<{
+    readonly inferredCount: number;
+    readonly scannedFiles: readonly string[];
+    readonly path: string;
+  }> {
+    const preview = inferResinFromWorkspace(this.workspaceRoot);
+    const io = createBufferedCliIo({ cwd: this.workspaceRoot });
+    await runKytinCli(
+      ['rules', 'infer', '--write', '--workspace', this.workspaceRoot, '--json'],
+      io,
+      {
+        routingStore: this.routingStore,
+        secretVault: this.secretVault,
+      },
+    );
+    return {
+      inferredCount: preview.inferred.length,
+      scannedFiles: preview.scannedFiles,
+      path: path.join(this.workspaceRoot, '.kytin', 'invariants.resin'),
+    };
   }
 
   private _effectiveDiscoveryHooks(): SidecarDiscoveryHooks {
@@ -309,12 +374,36 @@ export class KytinExtensionController {
       recentReceipts,
     });
 
+    const latestLive = readLatestKytinLiveEvent(this.workspaceRoot);
+    const isFreshLiveEvent =
+      latestLive !== null &&
+      latestLive.timestamp !== this._dismissedLiveEventTimestamp &&
+      Date.now() - Date.parse(latestLive.timestamp) < 10 * 60 * 1000;
+
+    let lastBlockedViolation: SidebarBlockedViolationBanner | null = null;
+    if (isFreshLiveEvent && latestLive?.engineState === 'blocked' && latestLive.violation) {
+      lastBlockedViolation = {
+        invariantId: latestLive.violation.invariantId,
+        file: latestLive.violation.file,
+        line: latestLive.violation.line,
+        rule: latestLive.violation.rule,
+        summary: latestLive.summary,
+      };
+    }
+
     const triLock = this._overrideEngineState
       ? {
           ...baseTriLock,
           state: this._overrideEngineState,
         }
-      : baseTriLock;
+      : isFreshLiveEvent && latestLive
+        ? {
+            ...baseTriLock,
+            state: latestLive.engineState,
+            ...(latestLive.failingJaw ? { failingJaw: latestLive.failingJaw } : {}),
+            ...(latestLive.summary ? { statusCaption: latestLive.summary } : {}),
+          }
+        : baseTriLock;
 
     return {
       lockedRulesCount,
@@ -329,6 +418,8 @@ export class KytinExtensionController {
         : null,
       triLock,
       pendingApproval: this._pendingApproval,
+      lastBlockedViolation,
+      agentHooksEnforced: this.hasEnforcedAgentHooks(),
     };
   }
 
@@ -417,10 +508,17 @@ export class KytinExtensionController {
 
       case 'createStarterRules': {
         const resinPath = path.join(this.workspaceRoot, '.kytin', 'invariants.resin');
+        ensureKytinGitignoreSync(this.workspaceRoot);
         if (!fs.existsSync(resinPath)) {
           fs.mkdirSync(path.dirname(resinPath), { recursive: true });
           fs.writeFileSync(resinPath, STARTER_RESIN_TEMPLATE, 'utf8');
         }
+        break;
+      }
+
+      case 'inferRulesFromDocs': {
+        const res = await this.inferWorkspaceRules();
+        this._demoSummary = `✓ Compiled ${res.inferredCount} rule(s) from [${res.scannedFiles.join(', ') || 'workspace topology'}] into .kytin/invariants.resin.`;
         break;
       }
 
@@ -530,6 +628,18 @@ export class KytinExtensionController {
       case 'configureWorkspaceMcp': {
         const res = configureWorkspaceMcpJson(this.workspaceRoot, this.extensionPath);
         this._settingsBanner = `✓ Configured MCP in ${res.filePath}`;
+        break;
+      }
+
+      case 'enforceAgentHooks': {
+        const recs = this.enforceLocalAgentHooks();
+        this._settingsBanner = `✓ Enforced local PreToolUse hooks across ${recs.map((r) => r.agent).join(', ')}.`;
+        break;
+      }
+
+      case 'inferRulesFromDocs': {
+        const inferred = await this.inferWorkspaceRules();
+        this._settingsBanner = `✓ Inferred ${inferred.inferredCount} rule(s) into ${inferred.path}`;
         break;
       }
 

@@ -49,13 +49,19 @@
             "1": { "name": "keyword.control.invariant.resin" },
             "2": { "name": "entity.name.function.invariant.resin" }
           }
+        },
+        {
+          "match": "\\b(include)\\b",
+          "captures": {
+            "1": { "name": "keyword.control.import.resin" }
+          }
         }
       ]
     },
     "predicateFields": {
       "patterns": [
         {
-          "match": "\\b(forbid_pattern|require_pattern|forbid_import|expr)\\s*(:)",
+          "match": "\\b(forbid_pattern|require_pattern|forbid_import|forbid_layer_import|forbid_secret_literal|max_lines|ignore_comments|expr)\\s*(:)",
           "captures": {
             "1": { "name": "keyword.other.predicate.resin" },
             "2": { "name": "punctuation.separator.key-value.resin" }

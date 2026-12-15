@@ -18,6 +18,7 @@ import {
   type IKytinFs,
 } from '../common/fs.js';
 import { computeManifestSha256, sha256Hex } from '../common/types.js';
+import { ensureKytinGitignore } from '../workspace/kytinGitignore.js';
 
 export type CheckpointStatus = 'active' | 'rolled_back';
 
@@ -206,6 +207,7 @@ export class KytinCheckpointService {
     };
 
     const filePath = await this._checkpointPath(normRoot, stem);
+    await ensureKytinGitignore(normRoot, this._fs);
     await this._fs.writeFile(filePath, `${JSON.stringify(record, null, 2)}\n`);
 
     return record;

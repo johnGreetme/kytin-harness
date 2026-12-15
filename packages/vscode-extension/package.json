@@ -2,7 +2,7 @@
   "name": "kytin-harness",
   "displayName": "Kytin Harness",
   "publisher": "kytin",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "pricing": "Free",
   "description": "Proof before disk. Deterministic verification for AI coding agents—in any editor.",
   "type": "module",
@@ -125,6 +125,16 @@
         "command": "kytin.recommendExtensionToTeam",
         "category": "Kytin",
         "title": "Recommend Extension to Team"
+      },
+      {
+        "command": "kytin.installAgentHooks",
+        "category": "Kytin",
+        "title": "Enforce Pre-Write Agent Hooks"
+      },
+      {
+        "command": "kytin.inferRulesFromDocs",
+        "category": "Kytin",
+        "title": "Infer Rules from CLAUDE.md / .cursorrules"
       }
     ],
     "configuration": {
@@ -219,10 +229,10 @@
     ]
   },
   "devDependencies": {
-    "@kytin/acp-agent": "0.1.1",
-    "@kytin/cli": "0.1.1",
-    "@kytin/core": "0.1.1",
-    "@kytin/mcp-server": "0.1.1"
+    "@kytin/acp-agent": "0.2.0",
+    "@kytin/cli": "0.2.0",
+    "@kytin/core": "0.2.0",
+    "@kytin/mcp-server": "0.2.0"
   },
   "scripts": {
     "build": "tsc -p ../core/tsconfig.json && tsc -p ../mcp-server/tsconfig.json && tsc -p ../acp-agent/tsconfig.json && tsc -p ../cli/tsconfig.json && tsc -p tsconfig.json && node scripts/bundle-vsix.mjs",

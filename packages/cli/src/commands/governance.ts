@@ -11,12 +11,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  addResinPolicyPackToSource,
   BeliefLedger,
   buildDefaultModelCatalog,
+  ensureKytinGitignoreSync,
   exportCertifiedUToResinSource,
   getSidecarDiagnostics,
+  inferResinFromWorkspace,
   KYTIN_PLAIN_GLOSSARY,
   KytinCheckpointService,
+  listBuiltInResinPacks,
   NodeKytinFs,
   parseResinFile,
   serializeResinWireRule,
@@ -290,7 +294,119 @@ export async function runRulesCommand(
     });
   }
 
-  services.io.stderr(`Unknown rules subcommand "${sub}". Expected check | sync | export.\n`);
+  if (sub === 'packs') {
+    const packs = listBuiltInResinPacks();
+    if (asJson) {
+      services.io.stdout(`${JSON.stringify({ packs }, null, 2)}\n`);
+    } else {
+      services.io.stdout(`${c.bold('Built-In Kytin Policy Packs')}\n`);
+      for (const p of packs) {
+        services.io.stdout(`  • ${c.cyan(p.id)} — ${p.title}\n    ${c.dim(p.description)}\n`);
+      }
+    }
+    return 0;
+  }
+
+  if (sub === 'add') {
+    const packArg = args.positionals[2]?.trim();
+    if (!packArg) {
+      services.io.stderr(
+        'Usage: kytin rules add <pack> (e.g., @kytin/zero-secrets | @kytin/ts-strict-safety | @kytin/web-security | @kytin/clean-layers)\n',
+      );
+      return 1;
+    }
+    const existingSource = fs.existsSync(invariantsPath)
+      ? fs.readFileSync(invariantsPath, 'utf8')
+      : '';
+    const updated = addResinPolicyPackToSource(existingSource, packArg);
+    ensureKytinGitignoreSync(workspaceDir);
+    fs.mkdirSync(path.dirname(invariantsPath), { recursive: true });
+    fs.writeFileSync(invariantsPath, updated.nextSource, 'utf8');
+
+    if (asJson) {
+      services.io.stdout(
+        `${JSON.stringify({ ok: true, packId: updated.packId, added: updated.added, path: invariantsPath }, null, 2)}\n`,
+      );
+    } else {
+      services.io.stdout(
+        `${c.green('✓')} ${updated.added ? `Added policy pack ${c.bold(updated.packId)} to` : `Policy pack ${c.bold(updated.packId)} already active in`} ${invariantsPath}\n`,
+      );
+    }
+    return 0;
+  }
+
+  if (sub === 'infer') {
+    const shouldWrite = getBooleanFlag(args.flags, 'write');
+    const inferred = inferResinFromWorkspace(workspaceDir);
+
+    if (!shouldWrite) {
+      if (asJson) {
+        services.io.stdout(
+          `${JSON.stringify(
+            {
+              written: false,
+              path: invariantsPath,
+              scannedFiles: inferred.scannedFiles,
+              includes: inferred.includes,
+              inferredCount: inferred.inferred.length,
+              resinSource: inferred.resinSource,
+            },
+            null,
+            2,
+          )}\n`,
+        );
+      } else {
+        services.io.stdout(inferred.resinSource);
+      }
+      return 0;
+    }
+
+    ensureKytinGitignoreSync(workspaceDir);
+    fs.mkdirSync(path.dirname(invariantsPath), { recursive: true });
+
+    let finalSource = inferred.resinSource;
+    if (fs.existsSync(invariantsPath)) {
+      let merged = fs.readFileSync(invariantsPath, 'utf8');
+      for (const inc of inferred.includes) {
+        merged = addResinPolicyPackToSource(merged, inc).nextSource;
+      }
+      const existingIds = new Set(parseResinFile(merged).blocks.map((b) => b.id));
+      for (const item of inferred.inferred) {
+        if (!existingIds.has(item.draft.id)) {
+          merged = upsertResinInvariant(merged, item.draft);
+          existingIds.add(item.draft.id);
+        }
+      }
+      finalSource = merged;
+    }
+
+    fs.writeFileSync(invariantsPath, finalSource, 'utf8');
+
+    if (asJson) {
+      services.io.stdout(
+        `${JSON.stringify(
+          {
+            written: true,
+            path: invariantsPath,
+            scannedFiles: inferred.scannedFiles,
+            includes: inferred.includes,
+            inferredCount: inferred.inferred.length,
+          },
+          null,
+          2,
+        )}\n`,
+      );
+    } else {
+      services.io.stdout(
+        `${c.green('✓')} Compiled ${inferred.inferred.length} rule(s) + ${inferred.includes.length} pack(s) from [${inferred.scannedFiles.join(', ') || 'workspace topology'}] into ${invariantsPath}\n`,
+      );
+    }
+    return 0;
+  }
+
+  services.io.stderr(
+    `Unknown rules subcommand "${sub}". Expected check | sync | export | add | packs | infer.\n`,
+  );
   return 1;
 }
 

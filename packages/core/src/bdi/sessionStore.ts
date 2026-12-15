@@ -30,6 +30,7 @@ import type {
   WriteGateReceipt,
 } from '../common/types.js';
 import { stripForbiddenSecretFields } from '../security/routingConfigStore.js';
+import { ensureKytinGitignore } from '../workspace/kytinGitignore.js';
 import type {
   DesireFrameSnapshot,
   SerializedBeliefLedgerSnapshot,
@@ -314,6 +315,7 @@ export class KytinSessionStore {
     const safeSession = sanitizeSessionPayload(session);
     const sessionPath = await this._sessionFilePath(workspaceRoot, safeSession.sessionId);
 
+    await ensureKytinGitignore(workspaceRoot, this._fs);
     await this._fs.writeFile(sessionPath, `${JSON.stringify(safeSession, null, 2)}\n`);
 
     const summary: BdiSessionSummary = {

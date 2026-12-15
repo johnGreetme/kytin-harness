@@ -1,0 +1,184 @@
+name: "Kytin Harness — Proof Before Disk CI Gate"
+description: "Deterministic .resin invariant verification, Z3 + CBF pre-patch gate, and offline Ed25519 receipt ledger audit for Pull Requests."
+author: "Kytin Ltd"
+
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  base-ref:
+    description: "Git base ref to diff against (defaults to origin/<github.base_ref> on PRs or HEAD~1 on pushes)."
+    required: false
+    default: ""
+  verify-ledger:
+    description: "Verify the Ed25519 hash-chained receipt ledger (.kytin/receipts) when present."
+    required: false
+    default: "true"
+  require-signed-receipts:
+    description: "Fail the check if zero signed Ed25519 receipts exist in .kytin/receipts."
+    required: false
+    default: "false"
+  workspace:
+    description: "Target workspace directory relative to repository root."
+    required: false
+    default: "."
+  release-tag:
+    description: "Kytin Harness release tag providing standalone kytin-cli.mjs + kytin-cli.mjs.sha256."
+    required: false
+    default: "v0.2.0"
+  engine-release-tag:
+    description: "Kytin Certifier binary-only release tag providing kytin-certifier-linux-x64.tar.gz + SHA256SUMS.txt."
+    required: false
+    default: "engine-v0.3.2"
+
+outputs:
+  verdict:
+    description: "Final verification verdict (SAT, UNSAT, or BLOCKED)."
+    value: ${{ steps.kytin_gate.outputs.verdict }}
+  rules-checked:
+    description: "Number of active .kytin/invariants.resin rules evaluated."
+    value: ${{ steps.kytin_gate.outputs.rules_checked }}
+  receipts-verified:
+    description: "Number of Ed25519 hash-chained receipts verified."
+    value: ${{ steps.kytin_gate.outputs.receipts_verified }}
+  report-path:
+    description: "Path to the JSON verification report."
+    value: ${{ steps.kytin_gate.outputs.report_path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Node.js 22 LTS
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+
+    - name: Download & SHA-256 verify standalone kytin-cli.mjs and kytin-certifier native binary
+      id: stage_binaries
+      shell: bash
+      env:
+        INPUT_RELEASE_TAG: ${{ inputs.release-tag }}
+        INPUT_ENGINE_TAG: ${{ inputs.engine-release-tag }}
+        ACTION_DIR: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        STAGE_DIR="${RUNNER_TEMP:-/tmp}/kytin-action-${GITHUB_RUN_ID:-local}"
+        mkdir -p "${STAGE_DIR}/bin"
+
+        compute_sha256() {
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$1" | awk '{print $1}'
+          else
+            shasum -a 256 "$1" | awk '{print $1}'
+          fi
+        }
+
+        # 1. Resolve standalone kytin-cli.mjs (SHA-256 verified release asset with local action-path build fallback)
+        CLI_URL_BASE="https://github.com/johnGreetme/kytin-harness/releases/download/${INPUT_RELEASE_TAG}"
+        CLI_BUNDLE="${STAGE_DIR}/kytin-cli.mjs"
+
+        if curl -fsSL "${CLI_URL_BASE}/kytin-cli.mjs" -o "${CLI_BUNDLE}" 2>/dev/null && \
+           curl -fsSL "${CLI_URL_BASE}/kytin-cli.mjs.sha256" -o "${STAGE_DIR}/kytin-cli.mjs.sha256" 2>/dev/null; then
+          EXPECTED_CLI_SHA="$(awk '{print $1}' "${STAGE_DIR}/kytin-cli.mjs.sha256" | head -n 1)"
+          ACTUAL_CLI_SHA="$(compute_sha256 "${CLI_BUNDLE}")"
+          if [ -z "${EXPECTED_CLI_SHA}" ] || [ "${EXPECTED_CLI_SHA}" != "${ACTUAL_CLI_SHA}" ]; then
+            echo "::error::SHA-256 mismatch for standalone kytin-cli.mjs (expected ${EXPECTED_CLI_SHA}, got ${ACTUAL_CLI_SHA})"
+            exit 1
+          fi
+          echo "Verified standalone kytin-cli.mjs (${ACTUAL_CLI_SHA})"
+        elif [ -f "${ACTION_DIR}/packages/vscode-extension/dist/kytin-cli.mjs" ]; then
+          cp "${ACTION_DIR}/packages/vscode-extension/dist/kytin-cli.mjs" "${CLI_BUNDLE}"
+        else
+          npm --prefix "${ACTION_DIR}" ci
+          npm --prefix "${ACTION_DIR}" run build
+          cp "${ACTION_DIR}/packages/vscode-extension/dist/kytin-cli.mjs" "${CLI_BUNDLE}"
+        fi
+
+        # 2. Download & SHA-256 verify kytin-certifier native binary (Linux x64 or macOS arm64)
+        ENGINE_URL_BASE="https://github.com/johnGreetme/kytin-harness/releases/download/${INPUT_ENGINE_TAG}"
+        if [ "$(uname -s)" = "Darwin" ]; then
+          ARCHIVE_NAME="kytin-certifier-darwin-arm64.tar.gz"
+        else
+          ARCHIVE_NAME="kytin-certifier-linux-x64.tar.gz"
+        fi
+        curl -fsSL "${ENGINE_URL_BASE}/SHA256SUMS.txt" -o "${STAGE_DIR}/SHA256SUMS.txt"
+        curl -fsSL "${ENGINE_URL_BASE}/${ARCHIVE_NAME}" -o "${STAGE_DIR}/${ARCHIVE_NAME}"
+
+        EXPECTED_ENG_SHA="$(grep -E "[[:space:]]\*?${ARCHIVE_NAME}\$" "${STAGE_DIR}/SHA256SUMS.txt" | awk '{print $1}' | head -n 1)"
+        ACTUAL_ENG_SHA="$(compute_sha256 "${STAGE_DIR}/${ARCHIVE_NAME}")"
+        if [ -z "${EXPECTED_ENG_SHA}" ] || [ "${EXPECTED_ENG_SHA}" != "${ACTUAL_ENG_SHA}" ]; then
+          echo "::error::SHA-256 mismatch for ${ARCHIVE_NAME} (expected ${EXPECTED_ENG_SHA}, got ${ACTUAL_ENG_SHA})"
+          exit 1
+        fi
+        tar -xzf "${STAGE_DIR}/${ARCHIVE_NAME}" -C "${STAGE_DIR}/bin"
+        ENGINE_BIN="$(find "${STAGE_DIR}/bin" -type f -name 'kytin-certifier' | head -n 1)"
+        chmod 755 "${ENGINE_BIN}"
+        echo "Verified kytin-certifier binary (${ACTUAL_ENG_SHA})"
+
+        echo "cli_bundle=${CLI_BUNDLE}" >> "${GITHUB_OUTPUT}"
+        echo "engine_bin=${ENGINE_BIN}" >> "${GITHUB_OUTPUT}"
+
+    - name: Run Kytin Ledger Audit & Pre-Merge .resin CI Gate
+      id: kytin_gate
+      shell: bash
+      env:
+        KYTIN_CERTIFIER_BIN: ${{ steps.stage_binaries.outputs.engine_bin }}
+        CLI_BUNDLE: ${{ steps.stage_binaries.outputs.cli_bundle }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        INPUT_VERIFY_LEDGER: ${{ inputs.verify-ledger }}
+        INPUT_REQUIRE_RECEIPTS: ${{ inputs.require-signed-receipts }}
+        INPUT_WORKSPACE: ${{ inputs.workspace }}
+        PR_BASE_REF: ${{ github.base_ref }}
+      run: |
+        set -euo pipefail
+        TARGET_WS="$(cd "${INPUT_WORKSPACE}" && pwd)"
+        REPORT_JSON="${RUNNER_TEMP:-/tmp}/kytin-ci-report-${GITHUB_RUN_ID:-local}.json"
+
+        if [ -n "${INPUT_BASE_REF}" ]; then
+          EFFECTIVE_BASE_REF="${INPUT_BASE_REF}"
+        elif [ -n "${PR_BASE_REF}" ]; then
+          EFFECTIVE_BASE_REF="origin/${PR_BASE_REF}"
+        else
+          EFFECTIVE_BASE_REF="HEAD~1"
+        fi
+
+        if [ "${INPUT_VERIFY_LEDGER}" = "true" ] && [ -d "${TARGET_WS}/.kytin/receipts" ]; then
+          node "${CLI_BUNDLE}" verify-ledger --workspace "${TARGET_WS}"
+        fi
+
+        EXTRA_ARGS=()
+        if [ "${INPUT_REQUIRE_RECEIPTS}" = "true" ]; then
+          EXTRA_ARGS+=("--require-signed-receipts")
+        fi
+
+        set +e
+        node "${CLI_BUNDLE}" ci-gate \
+          --workspace "${TARGET_WS}" \
+          --base-ref "${EFFECTIVE_BASE_REF}" \
+          --markdown-summary \
+          --json-out "${REPORT_JSON}" \
+          "${EXTRA_ARGS[@]}"
+        GATE_EXIT=$?
+        set -e
+
+        if [ -f "${REPORT_JSON}" ]; then
+          node -e '
+            const fs = require("node:fs");
+            const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `verdict=${r.verdict || "BLOCKED"}\n`);
+            fs.appendFileSync(out, `rules_checked=${r.activeInvariantCount ?? 0}\n`);
+            fs.appendFileSync(out, `receipts_verified=${r.ledgerVerification?.verifiedCount ?? 0}\n`);
+            fs.appendFileSync(out, `report_path=${process.argv[1]}\n`);
+          ' "${REPORT_JSON}"
+        else
+          {
+            echo "verdict=BLOCKED"
+            echo "rules_checked=0"
+            echo "receipts_verified=0"
+            echo "report_path=${REPORT_JSON}"
+          } >> "${GITHUB_OUTPUT}"
+        fi
+
+        exit "${GATE_EXIT}"

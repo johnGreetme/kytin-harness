@@ -1499,10 +1499,18 @@ test('Compiled CommonJS dist/extension.cjs activates cleanly in VS Code / Antigr
     });
 
     assert.ok(registeredViews.has('kytin.sidebarView'), 'kytin.sidebarView must be registered');
-    assert.equal(registeredCommands.size, 10, 'All 10 kytin.* commands must be registered');
+    assert.equal(registeredCommands.size, 12, 'All 12 kytin.* commands must be registered');
     assert.match(statusBarText, /Kytin • Ready/);
     assert.equal(createdPanels.length, 1, 'First-install Onboarding Wizard must auto-launch');
     assert.match(createdPanels[0]!.html, /Welcome to Kytin/);
+
+    // Execute `kytin.installAgentHooks` command in mock host and confirm local hook files exist
+    await mockVscode.commands.executeCommand('kytin.installAgentHooks');
+    assert.equal(
+      fs.existsSync(path.join(workspaceRoot, '.agents', 'hooks.json')),
+      true,
+      'kytin.installAgentHooks must write .agents/hooks.json',
+    );
 
     let sidebarHtml = '';
     const sidebarProvider = registeredViews.get('kytin.sidebarView')!;

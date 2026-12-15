@@ -1,3 +1,4 @@
+export * from './agentHookEvaluator.js';
 export * from './airGapGuard.js';
 export * from './guardedShellExecutor.js';
 export * from './receiptLedgerSigner.js';

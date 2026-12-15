@@ -35,6 +35,14 @@ export interface SidebarContextualApproval {
   readonly receiptId?: string;
 }
 
+export interface SidebarBlockedViolationBanner {
+  readonly invariantId: string;
+  readonly file: string;
+  readonly line: number;
+  readonly rule: string;
+  readonly summary: string;
+}
+
 export interface SidebarViewModel {
   readonly lockedRulesCount: number;
   readonly activeCheckpointsCount: number;
@@ -46,11 +54,17 @@ export interface SidebarViewModel {
   readonly technicalSummary?: string | null;
   readonly triLock: TriLockStageViewModel;
   readonly pendingApproval: SidebarContextualApproval | null;
+  readonly lastBlockedViolation?: SidebarBlockedViolationBanner | null;
+  readonly agentHooksEnforced?: boolean;
 }
 
 export type SidebarWebviewAction =
   | { readonly type: 'openSettings' }
   | { readonly type: 'openRulesFile' }
+  | { readonly type: 'inferRulesFromDocs' }
+  | { readonly type: 'enforceAgentHooks' }
+  | { readonly type: 'openViolationLocation'; readonly file: string; readonly line: number }
+  | { readonly type: 'dismissLastViolation' }
   | { readonly type: 'rollbackLastCheckpoint' }
   | { readonly type: 'verifyAuditLedger' }
   | { readonly type: 'freeGpuMemory' }
@@ -90,6 +104,13 @@ export const SIDEBAR_CSS = `
   display: flex;
   gap: 6px;
   margin-top: 8px;
+}
+.kytin-violation-card {
+  border-color: var(--vscode-errorForeground, #d9534f);
+}
+.kytin-violation-title {
+  color: var(--vscode-errorForeground, #d9534f);
+  font-size: 12px;
 }
 `;
 
@@ -144,6 +165,50 @@ export function mountSidebarDom(
       techLine.classList.add('kytin-card', 'kytin-muted');
       techLine.textContent = model.technicalSummary;
       nodes.push(techLine);
+    }
+
+    // 2.5 Clickable Last Blocked Violation Banner (`Open File:Line`)
+    if (model.lastBlockedViolation) {
+      const v = model.lastBlockedViolation;
+      const vCard = doc.createElement('section');
+      vCard.classList.add('kytin-card', 'kytin-violation-card');
+      vCard.setAttribute('data-blocked-violation', v.invariantId);
+
+      const vTitle = doc.createElement('strong');
+      vTitle.classList.add('kytin-violation-title');
+      vTitle.textContent = `✕ Blocked [${v.invariantId}]`;
+      vCard.appendChild(vTitle);
+
+      const vRule = doc.createElement('p');
+      vRule.classList.add('kytin-muted');
+      vRule.textContent = `${v.file}:${v.line} — ${v.rule}`;
+      vCard.appendChild(vRule);
+
+      const vActions = doc.createElement('div');
+      vActions.classList.add('kytin-approval-actions');
+
+      if (v.file) {
+        const jumpBtn = doc.createElement('button');
+        jumpBtn.setAttribute('type', 'button');
+        jumpBtn.classList.add('kytin-btn');
+        jumpBtn.setAttribute('data-action', 'openViolationLocation');
+        jumpBtn.textContent = `Open ${v.file}:${v.line}`;
+        jumpBtn.addEventListener('click', () =>
+          sendAction({ type: 'openViolationLocation', file: v.file, line: v.line }),
+        );
+        vActions.appendChild(jumpBtn);
+      }
+
+      const dismissBtn = doc.createElement('button');
+      dismissBtn.setAttribute('type', 'button');
+      dismissBtn.classList.add('kytin-btn', 'kytin-btn-secondary');
+      dismissBtn.setAttribute('data-action', 'dismissLastViolation');
+      dismissBtn.textContent = 'Dismiss';
+      dismissBtn.addEventListener('click', () => sendAction({ type: 'dismissLastViolation' }));
+      vActions.appendChild(dismissBtn);
+
+      vCard.appendChild(vActions);
+      nodes.push(vCard);
     }
 
     // 3. Contextual Approval Card (Hidden Until Needed)
@@ -208,6 +273,19 @@ export function mountSidebarDom(
         buttonText: 'Open Rules',
         action: { type: 'openRulesFile' },
         info: KYTIN_PLAIN_GLOSSARY.certified_u,
+      },
+      {
+        title: 'Pre-Write Agent Hooks',
+        subtitle: model.agentHooksEnforced
+          ? 'Active • Antigravity, Claude & Cursor guarded'
+          : 'Enforce mandatory pre-write checks on native edits',
+        buttonText: model.agentHooksEnforced ? 'Refresh Hooks' : 'Enforce Hooks',
+        action: { type: 'enforceAgentHooks' },
+        info: {
+          label: 'Mandatory Pre-Write Agent Hooks',
+          plainText:
+            'Installs local PreToolUse hooks for Antigravity, Claude Code, and Cursor so native file edits and shell commands cannot bypass your .resin rules.',
+        },
       },
       {
         title: 'Checkpoints & 1-Click Rollback',

@@ -17,6 +17,7 @@
  */
 
 import type { PatchManifest } from '../common/diffHunks.js';
+import { appendKytinLiveEvent } from '../common/liveEventBus.js';
 import {
   NodeKytinFs,
   WorkspaceConfinementError,
@@ -769,8 +770,26 @@ export class KytinWriteGateInterceptor implements IDisposable {
                 ? { vars: options.resinExprVarsByPath[c.relPath] }
                 : {}),
             })),
+            { workspaceRoot: normRoot },
           );
           if (predicateViolations.length > 0) {
+            const firstV = predicateViolations[0]!;
+            if (this._fs instanceof NodeKytinFs) {
+              appendKytinLiveEvent(normRoot, {
+                source: 'extension',
+                engineState: 'blocked',
+                failingJaw: 1,
+                summary: `Blocked [${firstV.invariantId}] at ${firstV.filePath}:${firstV.line}`,
+                violation: {
+                  invariantId: firstV.invariantId,
+                  file: firstV.filePath,
+                  line: firstV.line,
+                  rule: firstV.rule,
+                  predicateKind: firstV.predicateKind,
+                  matchedText: firstV.matchedText,
+                },
+              });
+            }
             throw new WriteGateResinPredicateError(predicateViolations, receipt.receipt_id);
           }
         }
@@ -987,6 +1006,16 @@ export class KytinWriteGateInterceptor implements IDisposable {
           `${JSON.stringify(persistedEnvelope, null, 2)}\n`,
         );
       }
+    }
+
+    if (this._fs instanceof NodeKytinFs) {
+      appendKytinLiveEvent(normRoot, {
+        source: 'extension',
+        engineState: 'certified',
+        summary: `Verified & saved ${affectedPaths.length} file(s) (${receipt.receipt_id})`,
+        receiptId: receipt.receipt_id,
+        ledgerSequence: signedEnvelope?.ledgerSequence ?? null,
+      });
     }
 
     return {

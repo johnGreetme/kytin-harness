@@ -1,0 +1,46 @@
+name: Verify & Publish @kytin/* npm Packages (OIDC Provenance)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  verify-and-publish-npm:
+    name: Build, Audit & Pack @kytin/* Workspaces
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout kytin-harness
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+          cache: "npm"
+
+      - name: Install, Typecheck, Test & Audit Release Readiness
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run verify:release
+
+      - name: Dry-run npm pack across @kytin/* publishable workspaces
+        run: |
+          for ws in packages/core packages/mcp-server packages/acp-agent packages/cli; do
+            npm pack "./${ws}" --dry-run
+          done
+
+      - name: Publish @kytin/* to npm with OIDC Provenance (when NPM_PUBLISH_ENABLED=true)
+        if: ${{ vars.NPM_PUBLISH_ENABLED == 'true' }}
+        run: |
+          for ws in packages/core packages/mcp-server packages/acp-agent packages/cli; do
+            npm publish "./${ws}" --access public --provenance
+          done

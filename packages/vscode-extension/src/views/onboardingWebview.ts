@@ -66,6 +66,7 @@ export type OnboardingWebviewAction =
   | { readonly type: 'locateEngineBinary' }
   | { readonly type: 'runQuickCheck' }
   | { readonly type: 'createStarterRules' }
+  | { readonly type: 'inferRulesFromDocs' }
   | { readonly type: 'runSampleViolationDemo' }
   | { readonly type: 'completeOnboarding'; readonly recommendToTeammates: boolean }
   | { readonly type: 'skipOnboarding' };
@@ -432,7 +433,15 @@ export function mountOnboardingDom(
       demoBtn.textContent = 'Test Kytin on a Sample Rule Violation';
       demoBtn.addEventListener('click', () => sendAction({ type: 'runSampleViolationDemo' }));
 
+      const inferBtn = doc.createElement('button');
+      inferBtn.setAttribute('type', 'button');
+      inferBtn.classList.add('kytin-btn', 'kytin-btn-secondary');
+      inferBtn.setAttribute('data-action', 'inferRulesFromDocs');
+      inferBtn.textContent = 'Infer from CLAUDE.md / .cursorrules';
+      inferBtn.addEventListener('click', () => sendAction({ type: 'inferRulesFromDocs' }));
+
       actionRow.appendChild(starterBtn);
+      actionRow.appendChild(inferBtn);
       actionRow.appendChild(demoBtn);
       card.appendChild(actionRow);
 
