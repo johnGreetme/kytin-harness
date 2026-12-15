@@ -97,10 +97,13 @@ function generateTriLock256Png() {
   );
 
   // 4x4 supersampled anti-aliasing on transparent unframed canvas
-  // Crisp off-white/ice-silver Tri-Lock mark (#ECEFF4 = 236, 239, 244) matching dark galleryBanner #0D0F14
-  const fgR = 236;
-  const fgG = 239;
-  const fgB = 244;
+  // High-contrast sovereign Emerald -> Teal -> Cobalt Tri-Lock palette visible on BOTH
+  // dark gallery banners (#0D0F14 / #1E1E1E) and light/cream editor themes (#FFFFFF / #FAF4E8).
+  const jawColors = [
+    [16, 185, 129], // #10B981 Emerald
+    [13, 148, 136], // #0D9488 Deep Teal
+    [2, 132, 199],  // #0284C7 Sovereign Sky Cobalt
+  ];
 
   const stride = 1 + width * 4;
   const rawScanlines = Buffer.alloc(height * stride, 0);
@@ -110,26 +113,41 @@ function generateTriLock256Png() {
     const rowOffset = y * stride;
     rawScanlines[rowOffset] = 0; // Filter type 0 (None)
     for (let x = 0; x < width; x += 1) {
-      let hits = 0;
+      let hits0 = 0;
+      let hits1 = 0;
+      let hits2 = 0;
       for (const sy of samples) {
         for (const sx of samples) {
           const px = x + sx;
           const py = y + sy;
-          if (
-            pointInPolygon(px, py, jaws[0]) ||
-            pointInPolygon(px, py, jaws[1]) ||
-            pointInPolygon(px, py, jaws[2])
-          ) {
-            hits += 1;
+          if (pointInPolygon(px, py, jaws[0])) {
+            hits0 += 1;
+          } else if (pointInPolygon(px, py, jaws[1])) {
+            hits1 += 1;
+          } else if (pointInPolygon(px, py, jaws[2])) {
+            hits2 += 1;
           }
         }
       }
-      if (hits > 0) {
-        const alpha = Math.round((hits / 16) * 255);
+      const totalHits = hits0 + hits1 + hits2;
+      if (totalHits > 0) {
+        const alpha = Math.round((totalHits / 16) * 255);
+        const r = Math.round(
+          (hits0 * jawColors[0][0] + hits1 * jawColors[1][0] + hits2 * jawColors[2][0]) /
+            totalHits,
+        );
+        const g = Math.round(
+          (hits0 * jawColors[0][1] + hits1 * jawColors[1][1] + hits2 * jawColors[2][1]) /
+            totalHits,
+        );
+        const b = Math.round(
+          (hits0 * jawColors[0][2] + hits1 * jawColors[1][2] + hits2 * jawColors[2][2]) /
+            totalHits,
+        );
         const pxOffset = rowOffset + 1 + x * 4;
-        rawScanlines[pxOffset] = fgR;
-        rawScanlines[pxOffset + 1] = fgG;
-        rawScanlines[pxOffset + 2] = fgB;
+        rawScanlines[pxOffset] = r;
+        rawScanlines[pxOffset + 1] = g;
+        rawScanlines[pxOffset + 2] = b;
         rawScanlines[pxOffset + 3] = alpha;
       }
     }
@@ -170,6 +188,12 @@ await esbuild.build({
   target: 'node20',
   format: 'cjs',
   external: ['vscode'],
+  banner: {
+    js: 'const __kytinCjsImportMetaUrl = require("node:url").pathToFileURL(__filename).href;',
+  },
+  define: {
+    'import.meta.url': '__kytinCjsImportMetaUrl',
+  },
   logLevel: 'silent',
 });
 

@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420" role="img" aria-label="Kytin Harness — Proof before disk. Deterministic verification for AI coding agents in any editor.">
+  <defs>
+    <linearGradient id="bgLight" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F8FAFC" />
+      <stop offset="55%" stop-color="#F1F5F9" />
+      <stop offset="100%" stop-color="#EFF6FF" />
+    </linearGradient>
+    <linearGradient id="accentLight" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669" />
+      <stop offset="100%" stop-color="#0284C7" />
+    </linearGradient>
+    <pattern id="gridLight" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#CBD5E1" stroke-width="0.6" stroke-opacity="0.55" />
+    </pattern>
+  </defs>
+
+  <!-- Outer Frame -->
+  <rect x="2" y="2" width="1196" height="416" rx="20" fill="url(#bgLight)" stroke="#CBD5E1" stroke-width="2" />
+  <rect x="2" y="2" width="1196" height="416" rx="20" fill="url(#gridLight)" />
+
+  <!-- Top Accent Line -->
+  <rect x="64" y="2" width="240" height="3" rx="1.5" fill="url(#accentLight)" />
+
+  <!-- Top Trust Pill -->
+  <rect x="64" y="48" width="318" height="30" rx="15" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+  <circle cx="82" cy="63" r="4.5" fill="#059669" />
+  <text x="96" y="67.5" fill="#334155" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" letter-spacing="0.9">100% FREE  ·  ZERO TELEMETRY  ·  MIT</text>
+
+  <!-- Official Kytin Tri-Lock Aperture Mark + Wordmark -->
+  <g transform="translate(60, 100) scale(0.46)">
+    <path fill="#059669" d="M51.3 76H109.1L90 109H38L35.1 104Z" />
+    <path fill="#10B981" d="M51.3 76H109.1L90 109H38L35.1 104Z" transform="rotate(120 64 64)" />
+    <path fill="#0284C7" d="M51.3 76H109.1L90 109H38L35.1 104Z" transform="rotate(240 64 64)" />
+  </g>
+  <text x="128" y="139" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="22" font-weight="700" letter-spacing="2.2">KYTIN HARNESS</text>
+
+  <!-- Hero Headline -->
+  <text x="64" y="214" fill="#090D16" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="50" font-weight="800" letter-spacing="-1.2">Proof before disk.</text>
+
+  <!-- Subheadline -->
+  <text x="64" y="258" fill="#1E293B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="18.5" font-weight="500">Deterministic verification for AI coding agents —</text>
+  <text x="64" y="286" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="18.5" font-weight="400">in VS Code, Cursor, Claude Code, Windsurf, Zed &amp; CI.</text>
+
+  <!-- Bottom Capability Badges -->
+  <g font-family="'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace" font-size="12" font-weight="600">
+    <rect x="64" y="330" width="132" height="34" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+    <text x="130" y="351" text-anchor="middle" fill="#047857">Z3 + CBF Gate</text>
+
+    <rect x="206" y="330" width="130" height="34" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+    <text x="271" y="351" text-anchor="middle" fill="#0369A1">.resin Rules</text>
+
+    <rect x="346" y="330" width="146" height="34" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+    <text x="419" y="351" text-anchor="middle" fill="#0F172A">Ed25519 Ledger</text>
+
+    <rect x="502" y="330" width="118" height="34" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+    <text x="561" y="351" text-anchor="middle" fill="#065F46">MCP + ACP</text>
+  </g>
+
+  <!-- Right Column: Terminal WriteGate Verification Card -->
+  <rect x="656" y="44" width="488" height="332" rx="14" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+  <line x1="656" y1="82" x2="1144" y2="82" stroke="#1E293B" stroke-width="1.2" />
+
+  <!-- Terminal Window Controls -->
+  <circle cx="680" cy="63" r="5" fill="#EF4444" />
+  <circle cx="697" cy="63" r="5" fill="#F59E0B" />
+  <circle cx="714" cy="63" r="5" fill="#10B981" />
+  <text x="736" y="67" fill="#94A3B8" font-family="'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace" font-size="12" font-weight="500">writegate — .kytin/invariants.resin</text>
+
+  <!-- Command Prompt -->
+  <text x="680" y="111" fill="#64748B" font-family="'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace" font-size="12.5">$</text>
+  <text x="696" y="111" fill="#E2E8F0" font-family="'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace" font-size="12.5">kytin certify --scope src/wallet.ts</text>
+
+  <!-- Blocked Unsafe AI Patch Box -->
+  <rect x="678" y="126" width="444" height="90" rx="9" fill="#2A1219" stroke="#991B1B" stroke-width="1.2" />
+  <text x="696" y="150" fill="#F87171" font-family="'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace" font-size="12.5" font-weight="700">✕ UNSAFE AI PATCH  →  BLOCKED BEFORE DISK</text>
+  <text x="696" y="174" fill="#FECACA" font-family="'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace" font-size="12">Rule [no_overdraft]: forbid_pattern violated</text>
+  <text x="696" y="197" fill="#FCA5A5" font-family="'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace" font-size="12">Disk check: 0 bytes written (100% untouched)</text>
+
+  <!-- Certified Patch Box -->
+  <rect x="678" y="230" width="444" height="122" rx="9" fill="#06281E" stroke="#047857" stroke-width="1.2" />
+  <text x="696" y="255" fill="#34D399" font-family="'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace" font-size="12.5" font-weight="700">✓ THREE-KEY WRITEGATE  →  CERTIFIED (SAT)</text>
+  <text x="696" y="280" fill="#D1FAE5" font-family="'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace" font-size="12">Z3 + CBF: V(s) &gt;= 0   │   LSP Errors: +0 new</text>
+  <text x="696" y="303" fill="#A7F3D0" font-family="'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace" font-size="12">Checkpoint: cp_rcpt_001 (1-click rollback)</text>
+  <text x="696" y="326" fill="#6EE7B7" font-family="'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace" font-size="12">Ed25519 Receipt #1: a05aaa4a2383fa49… (62ms)</text>
+</svg>

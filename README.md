@@ -1,23 +1,370 @@
-# Kytin Harness
+<div align="center">
 
-**Proof before disk.** Deterministic verification for AI coding agents—in any editor.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-banner-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-banner-light.svg" />
+  <img alt="Kytin Harness — Proof before disk. Deterministic verification for AI coding agents in any editor." src="./docs/assets/hero-banner-dark.svg" width="100%" />
+</picture>
 
-Kytin Harness is an open-source, local-first verification runtime, CLI, MCP server, ACP v1 agent, and VS Code / Cursor / Windsurf extension that enforces mathematical project invariants (`.kytin/invariants.resin`), live LSP error locks, 3-tier guarded terminal execution, atomic multi-file checkpoints, and Ed25519 hash-chained audit receipts before any AI edit touches disk.
+<br />
 
-## Monorepo Packages
+[![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/kytin.kytin-harness?label=VS%20Code%20Marketplace&logo=visualstudiocode&color=007ACC)](https://marketplace.visualstudio.com/items?itemName=kytin.kytin-harness)
+[![Open VSX Registry](https://img.shields.io/open-vsx/v/kytin/kytin-harness?label=Open%20VSX%20%28Cursor%20%2F%20Windsurf%29&color=10B981)](https://open-vsx.org/extension/kytin/kytin-harness)
+[![Latest Release](https://img.shields.io/github/v/release/johnGreetme/kytin-harness?label=Release&color=0EA5E9)](https://github.com/johnGreetme/kytin-harness/releases/latest)
+[![Protocols](https://img.shields.io/badge/Protocols-MCP%202026--07--28%20%C2%B7%20ACP%20v1-6366F1)](#install-in-any-editor)
+[![Zero Telemetry](https://img.shields.io/badge/Privacy-Zero%20Telemetry%20%C2%B7%20Air--Gap%20Ready-059669)](#air-gap-lock--0-vram-governance)
+[![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B.svg)](./LICENSE)
 
-- **`@kytin/core`** (`packages/core`): Headless verification runtime, 6-tier `kytin-certifier` sidecar supervisor, Three-Key `WriteGate`, `.resin` predicate engine, AES-256-GCM secret vault, Ed25519 receipt ledger, Strict Air-Gap Lock, 0% VRAM governance, and BDI orchestrator.
-- **`@kytin/cli`** (`packages/cli`): Unified `kytin` CLI (`init`, `chat`, `demo`, `ci-gate`, `rules`, `worktree`, `rollback`, `verify-ledger`, `doctor`, `sleep`, `engine install`, `hooks`, `mcp`, `acp`).
-- **`@kytin/mcp-server`** (`packages/mcp-server`): MCP `2026-07-28` server (`stdio` and `127.0.0.1` Streamable HTTP) with stateless Ed25519 `certificationHandle` tokens.
-- **`@kytin/acp-agent`** (`packages/acp-agent`): ACP v1 JSON-RPC 2.0 agent for Zed, JetBrains, Cursor, and Neovim.
-- **`kytin-harness`** (`packages/vscode-extension`): 100% free thin VS Code / Open VSX extension with 4-step Onboarding Wizard, real-time Tri-Lock Aperture Stage, unified Settings with `(i)` plain-English info popovers, `.resin` grammar & diagnostics, and live LSP pre-apply error lock.
+**Deterministic verification for AI coding agents — in VS Code, Cursor, Antigravity, Claude Code, Windsurf, Zed, JetBrains, Neovim & CI.**
 
-## Quick Start
+[Why Kytin](#why-kytin) · [10-Second Offline Demo](#try-it-in-10-seconds-offline) · [Install in Any Editor](#install-in-any-editor) · [`.resin` Rules](#declarative-rules-with-teeth-kytininvariantsresin) · [How It Works](#how-proof-before-disk-works) · [CI PR Gate](#block-unverified-ai-code-in-pull-requests) · [Architecture](#monorepo--three-repository-architecture)
+
+</div>
+
+---
+
+## Why Kytin
+
+`CLAUDE.md`, `.cursorrules`, and system prompts are **polite suggestions**. Under long context windows, multi-file refactors, or tool-call retries, AI coding agents routinely drift past prompt instructions—silently deleting auth guards, importing forbidden modules, introducing subtle type errors, running destructive shell commands, and mutating files before you realize anything broke.
+
+**Kytin Harness replaces prompt hope with deterministic proof before disk.**
+
+It sits directly between any AI coding agent and your filesystem over standard local protocols (**MCP**, **ACP v1**, **CLI**, and a native **VS Code / Open VSX extension**). Every candidate multi-file edit is staged in memory and **deterministically refused before a single byte touches disk** unless it satisfies your `.kytin/invariants.resin` rules, Z3 + Control Barrier Function safety bounds, and live compiler/LSP diagnostics—producing an offline-verifiable **Ed25519 hash-chained cryptographic receipt** for every applied change.
+
+| What Happens Today (Prompt-Only Guardrails) | With **Kytin Harness** (`Proof before disk.`) |
+| :--- | :--- |
+| `.cursorrules` / `CLAUDE.md` rules degrade as context grows | **`.kytin/invariants.resin`** enforces hard regex, AST-import, & symbolic predicates at the write boundary |
+| AI edits hit disk immediately, leaving half-broken multi-file states | **All-or-nothing atomic staging** with pre-apply byte snapshots & 1-click reverse-order rollback |
+| Hallucinated imports & type errors appear *after* files are overwritten | **Pre-Apply Diagnostic State-Lock** blocks any patch introducing `+1` net new compiler/LSP errors |
+| Agents run arbitrary `/bin/sh -c` strings & flag escapes | **3-Tier `ShellGuard`** (`shell: false`), `realpath` worktree confinement, & signed Tier-2 confirmation tokens |
+| Parallel agents overwrite each other's working tree | **4-Lock Isolated Git Worktrees** (`.kytin/worktrees/<id>`) with zero-conflict `git merge-tree` gating |
+| Zero cryptographic proof of *what* an agent changed or *why* | **Append-only Ed25519 hash-chained audit ledger** (`GENESIS → #1 → #2`) verifiable offline in `<100ms` |
+
+---
+
+## Try It in 10 Seconds (Offline)
+
+No API keys. No cloud account. No network calls. Run the built-in offline proof walkthrough to watch Kytin intercept an unsafe AI patch before disk, apply a certified fix atomically, and verify the Ed25519 hash-chained receipt:
 
 ```bash
-npm install
-npm run build
+git clone https://github.com/johnGreetme/kytin-harness.git
+cd kytin-harness
+npm install && npm run build
 npx kytin demo
 ```
 
-See [docs/EDITOR_SETUP.md](./docs/EDITOR_SETUP.md) for copy-paste editor setup and [ARCHITECTURE.md](./ARCHITECTURE.md) for architectural boundaries.
+```text
+Kytin Harness v0.1.1 — Proof before disk.
+Deterministic verification for AI coding agents—in any editor.
+
+1. Locked Project Rule (.kytin/invariants.resin)
+   Rule [no_overdraft]: forbid_pattern + require_pattern + expr("balance >= 0")
+
+2. Attempted Unsafe AI Overdraft Patch -> BLOCKED BEFORE DISK
+   Caught: [no_overdraft] src/wallet.ts:2 — forbid_pattern (allowOverdraft = true) violated rule
+           "Wallet balance must never allow overdrafts or bypass the insufficient-funds guard"
+   Disk check: src/wallet.ts 100% untouched (verified)
+
+3. Applied Certified Fix (rcpt_demo_certified_001)
+   Pre-apply checkpoint saved: cp_rcpt_demo_certified_001
+
+4. Verified Ed25519 Hash-Chained Receipt Offline
+   Ledger valid=true, sequence=#1, key=a05aaa4a2383fa49… (62ms)
+```
+
+> [!TIP]
+> Want `kytin` available globally across all repositories on your machine? Run `npm link -w @kytin/cli` from the monorepo root, then run `kytin init` inside any project.
+
+---
+
+## Install in Any Editor
+
+### 1. VS Code, Cursor, Antigravity, Windsurf & VSCodium (1-Click Extension)
+
+Platform-specific packages (`darwin-arm64`, `linux-x64`, `win32-x64`) bundle the native `kytin-certifier` verification binary out of the box—including the **4-Step Onboarding Wizard**, **Tri-Lock Aperture Stage**, `.resin` syntax highlighting + 1-based line/column diagnostics, live LSP pre-apply error lock, and built-in MCP server provider.
+
+- **VS Code:** Install from [**VS Code Marketplace**](https://marketplace.visualstudio.com/items?itemName=kytin.kytin-harness) or run:
+  ```bash
+  code --install-extension kytin.kytin-harness
+  ```
+- **Cursor / Antigravity / Windsurf / VSCodium:** Install from [**Open VSX Registry**](https://open-vsx.org/extension/kytin/kytin-harness) (or search **`Kytin Harness`** in the Extensions sidebar) or run:
+  ```bash
+  cursor --install-extension kytin.kytin-harness
+  ```
+
+### 2. Claude Code, Antigravity Agent & Workspace MCP (`.mcp.json`)
+
+Connect Kytin's 10 verification tools (`kytin_certify_patch`, `kytin_apply_certified_manifest`, `kytin_guarded_shell`, etc.) to **Claude Code**, **Google Antigravity** (`~/.gemini/config/mcp_config.json`), **Cursor**, or **VS Code Copilot** over local `stdio` (`MCP 2026-07-28` with stateless Ed25519 `certificationHandle` tokens):
+
+```bash
+# Claude Code CLI (after linking `kytin` globally via `npm link -w @kytin/cli`)
+claude mcp add kytin-harness -- kytin mcp --transport stdio
+```
+
+Or check `.mcp.json` into your repository root so every teammate gets deterministic verification automatically:
+
+```json
+{
+  "mcpServers": {
+    "kytin-harness": {
+      "command": "kytin",
+      "args": ["mcp", "--transport", "stdio"]
+    }
+  }
+}
+```
+
+### 3. Zed, JetBrains & Neovim (Native ACP v1 Agent)
+
+Kytin speaks **Agent Client Protocol v1 (`JSON-RPC 2.0` over `stdio`)** natively via `kytin acp`—zero editor plugins required.
+
+<details>
+<summary><strong>Zed (<code>~/.config/zed/settings.json</code>)</strong></summary>
+
+```json
+{
+  "agent_servers": {
+    "Kytin Harness": {
+      "command": "kytin",
+      "args": ["acp"],
+      "env": {}
+    }
+  }
+}
+```
+
+</details>
+
+<details>
+<summary><strong>JetBrains IDEs — IntelliJ, PyCharm, WebStorm, GoLand, RustRover (<code>~/.jetbrains/acp.json</code>)</strong></summary>
+
+```json
+{
+  "agent_servers": {
+    "kytin-harness": {
+      "command": "kytin",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+</details>
+
+<details>
+<summary><strong>Neovim — CodeCompanion / Avante ACP Adapter</strong></summary>
+
+```lua
+require("codecompanion").setup({
+  adapters = {
+    acp = {
+      kytin_harness = function()
+        return {
+          name = "kytin_harness",
+          formatted_name = "Kytin Harness",
+          type = "acp",
+          commands = { default = { "kytin", "acp" } },
+        }
+      end,
+    },
+  },
+  strategies = {
+    chat = { adapter = "kytin_harness" },
+  },
+})
+```
+
+</details>
+
+Full copy-paste configurations (including loopback Streamable HTTP `http://127.0.0.1:8911/mcp`) live in [**docs/EDITOR_SETUP.md**](./docs/EDITOR_SETUP.md).
+
+---
+
+## Declarative Rules With Teeth (`.kytin/invariants.resin`)
+
+Write architectural and safety invariants once in `.kytin/invariants.resin`. Combine human-readable intent (`rule`) with zero-latency deterministic predicates (`forbid_pattern`, `require_pattern`, `forbid_import`, `expr`) scoped to exact files or globs:
+
+```hcl
+// .kytin/invariants.resin
+
+invariant no_overdraft {
+  scope: "src/ledger/**/*.ts"
+  severity: hard
+  rule: "Account balances must never drop below zero or bypass insufficient-funds checks"
+  forbid_pattern: ["allowOverdraft\\s*=\\s*true", "skipBalanceCheck"]
+  require_pattern: "assertSufficientFunds\\("
+  expr: "balance >= 0"
+}
+
+invariant pure_headless_core {
+  scope: "packages/core/src/**/*.ts"
+  severity: hard
+  rule: "Headless runtime modules must never couple to VS Code APIs, eval, or node:vm"
+  forbid_import: ["vscode", "node:vm"]
+  forbid_pattern: ["\\beval\\s*\\(", "new\\s+Function\\s*\\(", "\\bDOMException\\b"]
+}
+
+[deprecated, supersedes: legacy_innerhtml_check]
+invariant zero_webview_innerhtml {
+  scope: "packages/vscode-extension/src/**/*.ts"
+  severity: hard
+  rule: "Webview UI must use strict CSP nonces and DOM builders instead of innerHTML"
+  forbid_pattern: "\\binnerHTML\\b"
+}
+```
+
+- **1-Based Line & Column Diagnostics:** Invalid regexes, malformed boolean expressions, duplicate IDs, and supersession cycles surface immediately in your editor's Problems pane and via `kytin rules check`.
+- **Zero-Bypass Enforcement:** Any `severity: hard` violation throws `WriteGateResinPredicateError` (pinpointing `invariantId`, file, line, and violated rule) **before** disk I/O begins.
+
+---
+
+## How "Proof Before Disk" Works
+
+Every candidate AI edit travels through a deterministic 6-stage verification pipeline before touching your working tree:
+
+```mermaid
+flowchart LR
+  A["AI Agent Proposal (MCP / ACP / CLI)"] --> B["Stage Canonical PatchManifest (SHA-256)"]
+  B --> C{"1. Three-Key Engine Proof (Z3 + CBF + Empirical)"}
+  C -- "UNSAT / Tension > 0" --> X["BLOCKED (0 Bytes Written)"]
+  C -- "SAT + V(s) >= 0" --> D{"2. Pre-Apply .resin Predicate Lock"}
+  D -- "Violation" --> X
+  D -- "Pass" --> E{"3. Pre-Apply LSP Diagnostic Lock"}
+  E -- "+New Errors" --> X
+  E -- "+0 Errors" --> F["4. Snapshot Checkpoint & Atomic Write"]
+  F --> G["5. Sign Ed25519 Hash-Chained Receipt"]
+```
+
+1. **Canonical `PatchManifest` Lock:** Multi-file operations (`create`, `modify`, `delete`, `rename`) are canonicalized and hashed (`computeManifestSha256`) inside strict `realpath` workspace confinement (`.git/` mutations and `..` / symlink escapes are hard-rejected).
+2. **Three-Key `WriteGateReceipt` Proof (`kytin-certifier`):**
+   - **Key 1 — Symbolic & Control Barrier Viability:** `solver_verdict === "SAT"`, `cbf_admissible === true`, and safety margin `viability_v >= 0`.
+   - **Key 2 — Empirical Verification:** `empirical_verified === true` (`0` counterexamples).
+   - **Key 3 — Zero Residual Tension:** `residual_tension === 0.0` and receipt unrevoked.
+3. **Pre-Apply `.resin` Predicate Lock:** Evaluates active `.kytin/invariants.resin` predicates in memory against candidate file contents before mutating disk.
+4. **Pre-Apply Compiler / LSP Diagnostic State-Lock:** Compares pre-patch vs. post-patch diagnostics via `IPreApplyDiagnosticChecker` and aborts if the patch introduces net new errors.
+5. **All-or-Nothing Atomic Apply & 1-Click Checkpoints:** Captures exact pre-flight bytes into `.kytin/checkpoints/<receipt_id>.json`; any mid-apply I/O fault automatically rolls back all touched files in reverse order. Roll back any verified edit anytime with `kytin rollback`.
+6. **Tamper-Evident Ed25519 Audit Ledger:** Signs and chains every applied manifest (`prevReceiptSha256` from `"GENESIS"` onward) into `.kytin/receipts/`. Even a **1-byte** edit to historical receipts or manifest hashes is caught offline by `kytin verify-ledger`.
+
+---
+
+## Production Security & Hardware Governance
+
+### 3-Tier Guarded Shell (`ShellGuard`)
+AI agents never receive an unguarded `/bin/sh -c` pipe. `GuardedShellExecutor` spawns processes exclusively with `spawn(cmd, args, { shell: false })`, enforces `64 KB` output bounds, blocks `--flag=/outside/path` and symlink escapes outside the workspace, and classifies every command:
+- **Tier 1 (Autonomous):** Safe read-only & verification commands (`git status`, `git diff`, `npm test`, `tsc --noEmit`).
+- **Tier 2 (Explicit Approval):** Workspace-mutating commands require explicit human sign-off (or a cryptographically signed single-use confirmation token over MCP) logged directly inside the Ed25519 receipt.
+- **Tier 3 (Hard Forbidden):** Destructive escapes (`rm -rf /`, raw disk/privilege escalation, direct `.git/` corruption, or shell bypasses around `WriteGate`) are unconditionally blocked.
+
+### 4-Lock Parallel Git Worktrees
+Run multiple AI tasks concurrently without dirtying `main`. `kytin worktree launch <id>` provisions an isolated worktree under `.kytin/worktrees/<id>`, and `WorktreeMergeGate` refuses `--no-ff` merges until all **four locks** pass: (1) valid 3-Key receipt, (2) live worktree `PatchManifest` SHA-256 match, (3) non-destructive `git merge-tree` zero-conflict dry-run, and (4) pre-merge checkpoint + signed Ed25519 merge receipt.
+
+### Air-Gap Lock & 0% VRAM Governance
+- **Strict Zero-Egress Air-Gap Mode (`--air-gap` / `strictAirGapMode`):** Deterministically blocks every outbound non-loopback / non-allowlisted-LAN request (`AirGapEgressBlockedError`), keeping verification and local OpenAI-compatible inference (`llama-server`, `vllm`) 100% inside your machine or private enclave.
+- **0% GPU VRAM Sleep (`kytin sleep`):** `KytinVramMonitor` probes NVIDIA (`nvidia-smi`) and Apple Silicon Unified Memory (`vm_stat` / `sysctl`), feeding real-time headroom into Control Barrier margins and automatically flushing WAL + unloading local model weights down to **0% VRAM** when headroom drops below `25%` before heavy builds.
+- **Encrypted Local Secret Vault & Zero Telemetry:** Optional BYOK keys (`Gemini`, `Claude`, `Grok`, custom endpoints) and your Ed25519 private signing key live encrypted at rest (`AES-256-GCM` + OS keychain / `scrypt`) and are recursively scrubbed from all configs, sessions, receipts, and logs. **Zero analytics, crash pings, or telemetry URLs exist anywhere in the codebase.**
+
+---
+
+## Block Unverified AI Code in Pull Requests
+
+Enforce `.kytin/invariants.resin` and receipt ledger integrity on every Pull Request with `kytin ci-gate` (template included at [`templates/github-actions/kytin-ci-gate.yml`](./templates/github-actions/kytin-ci-gate.yml)):
+
+```yaml
+name: Kytin CI Gate
+on: [pull_request]
+
+jobs:
+  kytin-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify .resin Invariants & Ed25519 Receipt Ledger
+        run: |
+          git clone --depth 1 https://github.com/johnGreetme/kytin-harness.git /tmp/kytin-harness
+          npm --prefix /tmp/kytin-harness ci && npm --prefix /tmp/kytin-harness run build
+          node /tmp/kytin-harness/packages/cli/dist/bin.js engine install
+          node /tmp/kytin-harness/packages/cli/dist/bin.js ci-gate \
+            --base-ref "origin/${{ github.base_ref }}" \
+            --markdown-summary \
+            --json-out kytin-ci-report.json
+```
+
+---
+
+## MCP Tools & CLI Reference
+
+<details>
+<summary><strong>10 Built-In MCP Verification Tools (<code>kytin mcp</code>)</strong></summary>
+
+| MCP Tool | Purpose |
+| :--- | :--- |
+| `kytin_certify_patch` | Verifies a candidate `PatchManifest` or `unifiedDiff` against Z3 + CBF, `.resin` rules, and diagnostics *before* disk; issues a stateless Ed25519 `certificationHandle` |
+| `kytin_apply_certified_manifest` | Atomically applies a certified manifest using its `certificationHandle`, records a rollback checkpoint, and appends an Ed25519 receipt |
+| `kytin_rollback_checkpoint` | Reverts any applied checkpoint in reverse operation order |
+| `kytin_rules_list` | Lists active `.kytin/invariants.resin` rules and sync status against `Certified U` |
+| `kytin_rules_lock` | Upserts and locks a new invariant block into `.kytin/invariants.resin` and the verification engine |
+| `kytin_rules_sync` | Synchronizes workspace `.kytin/invariants.resin` rules with the active engine session |
+| `kytin_guarded_shell` | Executes commands through the 3-tier `ShellGuard` (`shell: false`) with signed Tier-2 confirmation tokens |
+| `kytin_worktree_manage` | Launches, inspects, dry-run checks, 4-lock merges, and cleans up isolated `.kytin/worktrees/<id>` branches |
+| `kytin_verify_ledger` | Audits the full `.kytin/receipts/` Ed25519 signature & SHA-256 hash chain offline |
+| `kytin_vram_sleep` | Flushes WAL and unloads local GPU inference memory down to `0%` VRAM |
+
+</details>
+
+<details>
+<summary><strong>Unified <code>kytin</code> CLI Commands</strong></summary>
+
+```text
+kytin [chat]                       Interactive Ask / Plan / Certify verification REPL
+kytin init                         4-step plain-English local setup wizard
+kytin demo                         10-second offline walkthrough of "Proof before disk."
+kytin ci-gate                      Headless pull-request verification & .resin gate
+kytin mcp                          Start MCP server (--transport stdio|http --port 8911)
+kytin acp                          Start ACP v1 stdio agent (Zed, JetBrains, Cursor, Neovim)
+kytin rules check|sync|export      Validate, sync, or export .kytin/invariants.resin
+kytin worktree launch|list|merge   Manage isolated parallel Git worktrees + 4-lock merges
+kytin rollback [receiptId]         1-click reverse-order rollback of a verified checkpoint
+kytin verify-ledger                Offline Ed25519 signature & hash-chain audit verifier
+kytin sleep                        Flush WAL and return local GPU memory to 0% VRAM
+kytin doctor                       Inspect 6-tier engine discovery, VRAM, Air-Gap & ledger
+kytin engine install               Install SHA-256 verified kytin-certifier native binary
+kytin hooks install|uninstall      Manage opt-in .git/hooks/pre-push verification hook
+```
+
+</details>
+
+---
+
+## Monorepo & Three-Repository Architecture
+
+Kytin separates its formal solver kernel, universal open-source harness, and standalone desktop IDE across three cleanly bounded layers (documented in full in [**ARCHITECTURE.md**](./ARCHITECTURE.md)):
+
+1. **`kytin-certifier` (*"The Law"*):** Neuro-symbolic verification sidecar (Z3 SMT solver, discrete-time Control Barrier Functions, Expected Free Energy `G(π)` policy ranking, isolated sandbox) shipped as a precompiled Nuitka native binary for macOS Apple Silicon, Linux x64, and Windows x64 ([`engine-v0.3.2` binaries + `SHA256SUMS.txt`](https://github.com/johnGreetme/kytin-harness/releases/tag/engine-v0.3.2)).
+2. **`kytin-harness` (*"The Universal Harness" — this repo*):** 100% free, MIT-licensed TypeScript / Node `20.18.2+` ESM monorepo:
+   - [`packages/core`](./packages/core) (`@kytin/core`) — Zero-VS-Code headless verification runtime, `IKytinFs` abstraction, 6-tier sidecar supervisor, Three-Key `WriteGate`, `.resin` parser/evaluator, `ShellGuard`, `WorktreeMergeGate`, `KytinSecretVault`, Ed25519 `ReceiptLedgerSigner`, `AirGapGuard`, `KytinVramMonitor`, and BDI orchestrator.
+   - [`packages/cli`](./packages/cli) (`@kytin/cli`) — Unified `kytin` CLI, interactive `Ask / Plan / Certify` REPL, `demo`, `doctor`, and `ci-gate`.
+   - [`packages/mcp-server`](./packages/mcp-server) (`@kytin/mcp-server`) — Stateless `MCP 2026-07-28` server (`stdio` + `127.0.0.1` Streamable HTTP).
+   - [`packages/acp-agent`](./packages/acp-agent) (`@kytin/acp-agent`) — Native `ACP v1` JSON-RPC 2.0 stdio agent.
+   - [`packages/vscode-extension`](./packages/vscode-extension) (`kytin-harness`) — Thin VS Code / Open VSX extension with strict CSP nonces (`0` `innerHTML` calls), Onboarding Wizard, Tri-Lock Aperture Stage, `.resin` grammar, and live LSP error lock.
+3. **`kytin-studio` (*"The Sovereign IDE"*):** Full standalone desktop IDE sharing `@kytin/core` via `IKytinFs`.
+
+### Verify Everything From Source
+
+```bash
+npm install
+npm run typecheck        # Strict TypeScript composite check across all 5 workspaces
+npm test                 # Full offline unit + cryptographic + Git worktree suite
+npm run verify:release   # Zero-telemetry, zero-.py/.wasm, CSP, & VSIX tree audit
+```
+
+---
+
+## License
+
+Released under the [**MIT License**](./LICENSE) — 100% free, zero paywalls, zero telemetry.  
+Built by [**Kytin Ltd**](https://kytinltd.com). If **Proof before disk.** saves your codebase from an unverified AI edit, star the repo to help other engineers find it.

@@ -67,7 +67,7 @@ import {
 
 export const KYTIN_MCP_DEFAULT_PROTOCOL_VERSION = '2026-07-28';
 export const KYTIN_MCP_SERVER_NAME = 'kytin-harness';
-export const KYTIN_MCP_SERVER_VERSION = '0.1.0';
+export const KYTIN_MCP_SERVER_VERSION = '0.1.1';
 
 export interface McpToolDefinition {
   readonly name: string;

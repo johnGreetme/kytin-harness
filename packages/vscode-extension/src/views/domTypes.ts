@@ -286,8 +286,9 @@ export function buildCspWebviewHtmlShell(options: {
   const csp = [
     "default-src 'none'",
     `img-src ${options.cspSource} data:`,
-    `style-src 'nonce-${options.nonce}'`,
-    `script-src 'nonce-${options.nonce}'`,
+    `font-src ${options.cspSource}`,
+    `style-src 'nonce-${options.nonce}' ${options.cspSource}`,
+    `script-src 'nonce-${options.nonce}' ${options.cspSource}`,
   ].join('; ');
 
   return [

@@ -1,6 +1,6 @@
 {
   "name": "@kytin/acp-agent",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Kytin Harness ACP v1 Agent — Proof before disk for Zed, JetBrains, Cursor & Neovim.",
   "license": "MIT",
   "type": "module",
@@ -22,7 +22,7 @@
     "dist"
   ],
   "dependencies": {
-    "@kytin/core": "0.1.0"
+    "@kytin/core": "0.1.1"
   },
   "scripts": {
     "build": "tsc -p ../core/tsconfig.json && tsc -p tsconfig.json",

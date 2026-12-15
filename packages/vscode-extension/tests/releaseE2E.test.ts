@@ -1337,3 +1337,208 @@ test(
     }
   },
 );
+
+test('Compiled CommonJS dist/extension.cjs activates cleanly in VS Code / Antigravity Extension Host and resolves kytin.sidebarView HTML', async () => {
+  const { createRequire, Module } = await import('node:module');
+  const tmpDir = makeTempDir('kytin-cjs-host-');
+  const workspaceRoot = path.join(tmpDir, 'workspace');
+  const kytinHome = path.join(tmpDir, 'kytin-home');
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+  fs.mkdirSync(kytinHome, { recursive: true });
+
+  const prevKytinHome = process.env['KYTIN_HOME'];
+  process.env['KYTIN_HOME'] = kytinHome;
+
+  const registeredViews = new Map<
+    string,
+    { resolveWebviewView(view: unknown): Promise<void> | void }
+  >();
+  const registeredCommands = new Map<string, (...args: unknown[]) => unknown>();
+  const createdPanels: Array<{ viewType: string; title: string; html: string }> = [];
+  let statusBarText = '';
+
+  const mockVscode = {
+    StatusBarAlignment: { Left: 1, Right: 2 },
+    ViewColumn: { One: 1, Active: -1 },
+    DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+    Uri: {
+      file: (fsPath: string) => ({
+        fsPath,
+        toString: () => `file://${fsPath}`,
+      }),
+    },
+    Range: class {
+      public constructor(
+        public readonly startLine: number,
+        public readonly startChar: number,
+        public readonly endLine: number,
+        public readonly endChar: number,
+      ) {}
+    },
+    Diagnostic: class {
+      public code?: string;
+      public source?: string;
+      public constructor(
+        public readonly range: unknown,
+        public readonly message: string,
+        public readonly severity: number,
+      ) {}
+    },
+    env: {
+      clipboard: {
+        writeText: async () => {},
+      },
+    },
+    lm: {
+      // Simulate an IDE fork where proposed MCP provider API throws at runtime
+      registerMcpServerDefinitionProvider: () => {
+        throw new Error('Proposed API not enabled in this fork');
+      },
+    },
+    languages: {
+      createDiagnosticCollection: () => ({
+        set: () => {},
+        delete: () => {},
+        dispose: () => {},
+      }),
+    },
+    workspace: {
+      workspaceFolders: [{ uri: { fsPath: workspaceRoot } }],
+      textDocuments: [],
+      onDidOpenTextDocument: () => ({ dispose: () => {} }),
+      onDidChangeTextDocument: () => ({ dispose: () => {} }),
+      onDidCloseTextDocument: () => ({ dispose: () => {} }),
+      openTextDocument: async (uri: { fsPath: string }) => ({ uri }),
+    },
+    window: {
+      createStatusBarItem: () => ({
+        get text() {
+          return statusBarText;
+        },
+        set text(v: string) {
+          statusBarText = v;
+        },
+        tooltip: undefined as unknown,
+        command: undefined as unknown,
+        show: () => {},
+        hide: () => {},
+        dispose: () => {},
+      }),
+      registerWebviewViewProvider: (
+        viewId: string,
+        provider: { resolveWebviewView(view: unknown): Promise<void> | void },
+      ) => {
+        registeredViews.set(viewId, provider);
+        return { dispose: () => {} };
+      },
+      createWebviewPanel: (viewType: string, title: string) => {
+        const panelRecord = { viewType, title, html: '' };
+        createdPanels.push(panelRecord);
+        return {
+          webview: {
+            cspSource: 'https://file+.vscode-resource.vscode-cdn.net',
+            asWebviewUri: (u: { fsPath: string }) => ({
+              toString: () => `https://file+.vscode-resource.vscode-cdn.net${u.fsPath}`,
+            }),
+            get html() {
+              return panelRecord.html;
+            },
+            set html(val: string) {
+              panelRecord.html = val;
+            },
+            onDidReceiveMessage: () => ({ dispose: () => {} }),
+            postMessage: async () => true,
+          },
+          reveal: () => {},
+          onDidDispose: () => ({ dispose: () => {} }),
+          dispose: () => {},
+        };
+      },
+      showOpenDialog: async () => undefined,
+      showTextDocument: async () => {},
+      showInformationMessage: async () => undefined,
+      showWarningMessage: async () => undefined,
+    },
+    commands: {
+      registerCommand: (id: string, handler: (...args: unknown[]) => unknown) => {
+        registeredCommands.set(id, handler);
+        return { dispose: () => {} };
+      },
+      executeCommand: async (id: string, ...args: unknown[]) => {
+        const fn = registeredCommands.get(id);
+        return fn ? await fn(...args) : undefined;
+      },
+    },
+  };
+
+  const modInternal = Module as unknown as {
+    _load: (request: string, parent: unknown, isMain: boolean) => unknown;
+  };
+  const origLoad = modInternal._load;
+  modInternal._load = (request: string, parent: unknown, isMain: boolean): unknown => {
+    if (request === 'vscode') {
+      return mockVscode;
+    }
+    return origLoad.call(Module, request, parent, isMain);
+  };
+
+  try {
+    const cjsBundlePath = path.join(extRoot, 'dist', 'extension.cjs');
+    const req = createRequire(import.meta.url);
+    delete req.cache[req.resolve(cjsBundlePath)];
+    const cjsExports = req(cjsBundlePath) as {
+      activate: (ctx: unknown) => Promise<void>;
+      deactivate: () => void;
+    };
+
+    const subscriptions: Array<{ dispose(): void }> = [];
+    await cjsExports.activate({
+      extensionPath: extRoot,
+      globalState: new InMemoryGlobalState(),
+      subscriptions,
+    });
+
+    assert.ok(registeredViews.has('kytin.sidebarView'), 'kytin.sidebarView must be registered');
+    assert.equal(registeredCommands.size, 10, 'All 10 kytin.* commands must be registered');
+    assert.match(statusBarText, /Kytin • Ready/);
+    assert.equal(createdPanels.length, 1, 'First-install Onboarding Wizard must auto-launch');
+    assert.match(createdPanels[0]!.html, /Welcome to Kytin/);
+
+    let sidebarHtml = '';
+    const sidebarProvider = registeredViews.get('kytin.sidebarView')!;
+    await sidebarProvider.resolveWebviewView({
+      webview: {
+        options: {},
+        cspSource: 'https://file+.vscode-resource.vscode-cdn.net',
+        asWebviewUri: (u: { fsPath: string }) => ({
+          toString: () => `https://file+.vscode-resource.vscode-cdn.net${u.fsPath}`,
+        }),
+        get html() {
+          return sidebarHtml;
+        },
+        set html(val: string) {
+          sidebarHtml = val;
+        },
+        onDidReceiveMessage: () => ({ dispose: () => {} }),
+        postMessage: async () => true,
+      },
+    });
+
+    assert.match(sidebarHtml, /Kytin Protection/);
+    assert.match(sidebarHtml, /webview-client\.js/);
+    assert.match(
+      sidebarHtml,
+      /script-src 'nonce-[A-Za-z0-9_-]+' https:\/\/file\+\.vscode-resource\.vscode-cdn\.net/,
+    );
+
+    cjsExports.deactivate();
+  } finally {
+    modInternal._load = origLoad;
+    if (prevKytinHome === undefined) {
+      delete process.env['KYTIN_HOME'];
+    } else {
+      process.env['KYTIN_HOME'] = prevKytinHome;
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

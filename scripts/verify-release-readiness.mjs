@@ -370,6 +370,16 @@ for (const relOut of requiredBuildOutputs) {
   }
 }
 
+const compiledExtCjs = path.join(repoRoot, 'packages', 'vscode-extension', 'dist', 'extension.cjs');
+if (fs.existsSync(compiledExtCjs)) {
+  const extCjsText = fs.readFileSync(compiledExtCjs, 'utf8');
+  if (/\bvar\s+import_meta\d*\s*=\s*\{\s*\}/.test(extCjsText)) {
+    errors.push(
+      'packages/vscode-extension/dist/extension.cjs contains unshimmed CJS import_meta = {} (breaks createRequire/fileURLToPath at runtime)',
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 9. Verify packaged `.vsix` file tree cleanly via `vsce ls --tree`
 // ---------------------------------------------------------------------------

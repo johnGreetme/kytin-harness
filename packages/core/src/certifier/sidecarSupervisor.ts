@@ -149,6 +149,27 @@ export function resolveDefaultRepoRoot(): string {
   return process.cwd();
 }
 
+function resolveSiblingBundledResourcesPath(fsHook: SidecarFsProbeHook = fs): string | null {
+  try {
+    const currentFile = fileURLToPath(import.meta.url);
+    const candidate = path.resolve(path.dirname(currentFile), '..', 'resources');
+    const binCheckPosix = path.join(candidate, 'kytin-certifier', 'bin', 'kytin-certifier');
+    const binCheckWin = path.join(candidate, 'kytin-certifier', 'bin', 'kytin-certifier.exe');
+    for (const binPath of [binCheckPosix, binCheckWin]) {
+      try {
+        if (fsHook.statSync(binPath).isFile()) {
+          return candidate;
+        }
+      } catch {
+        // Continue probing sibling candidate
+      }
+    }
+  } catch {
+    // Ignore when import.meta.url is non-file
+  }
+  return null;
+}
+
 /**
  * Pure deterministic 6-tier `kytin-certifier` binary resolver across macOS, Linux, and Windows.
  */
@@ -161,12 +182,13 @@ export function resolveSidecarBinary(hooks: SidecarDiscoveryHooks = {}): Sidecar
 
   const env = hooks.env ?? process.env;
   const homedir = hooks.homedir ?? os.homedir();
+  const fsHook = hooks.fs ?? fs;
   const resourcesPath =
     hooks.resourcesPath !== undefined
       ? hooks.resourcesPath
-      : ((process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? null);
+      : ((process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ??
+         resolveSiblingBundledResourcesPath(fsHook));
   const repoRoot = hooks.repoRoot ?? resolveDefaultRepoRoot();
-  const fsHook = hooks.fs ?? fs;
   const isExecutable =
     hooks.isExecutableFile ?? ((p: string) => defaultIsExecutableFile(p, platform, fsHook));
 

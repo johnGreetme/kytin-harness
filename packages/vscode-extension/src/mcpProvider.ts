@@ -54,7 +54,7 @@ export function buildKytinMcpStdioDescriptor(options: {
       command: options.nodeExecPath ?? process.execPath,
       args: [bundledCliPath, 'mcp', '--transport', 'stdio', ...wsArgs],
       env,
-      version: '0.1.0',
+      version: '0.1.1',
     };
   }
 
@@ -63,7 +63,7 @@ export function buildKytinMcpStdioDescriptor(options: {
     command: 'npx',
     args: ['--yes', '@kytin/cli', 'mcp', '--transport', 'stdio', ...wsArgs],
     env,
-    version: '0.1.0',
+    version: '0.1.1',
   };
 }
 
@@ -100,16 +100,26 @@ export function configureWorkspaceMcpJson(
   const bundledCli = extensionPath
     ? path.join(extensionPath, 'dist', 'kytin-cli.mjs')
     : null;
+  const binName = process.platform === 'win32' ? 'kytin-certifier.exe' : 'kytin-certifier';
+  const bundledBinCandidate = extensionPath
+    ? path.join(extensionPath, 'resources', 'kytin-certifier', 'bin', binName)
+    : null;
+  const envBlock =
+    bundledBinCandidate && fs.existsSync(bundledBinCandidate)
+      ? { env: { KYTIN_CERTIFIER_BIN: bundledBinCandidate } }
+      : {};
 
   const serverEntry =
     bundledCli && fs.existsSync(bundledCli)
       ? {
           command: process.execPath,
           args: [bundledCli, 'mcp', '--transport', 'stdio'],
+          ...envBlock,
         }
       : {
           command: 'npx',
           args: ['--yes', '@kytin/cli', 'mcp', '--transport', 'stdio'],
+          ...envBlock,
         };
 
   existingServers['kytin-harness'] = serverEntry;
@@ -180,35 +190,42 @@ export function registerNativeMcpProviderIfSupported(
     };
   }
 
-  const disposable = registerFn.call(vscodeApi.lm, KYTIN_MCP_PROVIDER_ID, {
-    // Strictly non-interactive per VS Code MCP provider guidelines
-    provideMcpServerDefinitions: () => {
-      const desc = buildKytinMcpStdioDescriptor(options);
-      if (typeof vscodeApi.McpStdioServerDefinition === 'function') {
+  try {
+    const disposable = registerFn.call(vscodeApi.lm, KYTIN_MCP_PROVIDER_ID, {
+      // Strictly non-interactive per VS Code MCP provider guidelines
+      provideMcpServerDefinitions: () => {
+        const desc = buildKytinMcpStdioDescriptor(options);
+        if (typeof vscodeApi.McpStdioServerDefinition === 'function') {
+          return [
+            new vscodeApi.McpStdioServerDefinition(
+              desc.label,
+              desc.command,
+              [...desc.args],
+              { ...desc.env },
+              desc.version,
+            ),
+          ];
+        }
         return [
-          new vscodeApi.McpStdioServerDefinition(
-            desc.label,
-            desc.command,
-            [...desc.args],
-            { ...desc.env },
-            desc.version,
-          ),
+          {
+            label: desc.label,
+            command: desc.command,
+            args: [...desc.args],
+            env: { ...desc.env },
+            version: desc.version,
+          },
         ];
-      }
-      return [
-        {
-          label: desc.label,
-          command: desc.command,
-          args: [...desc.args],
-          env: { ...desc.env },
-          version: desc.version,
-        },
-      ];
-    },
-  });
+      },
+    });
 
-  return {
-    registeredNative: true,
-    disposable,
-  };
+    return {
+      registeredNative: true,
+      disposable,
+    };
+  } catch {
+    return {
+      registeredNative: false,
+      disposable: { dispose: () => {} },
+    };
+  }
 }

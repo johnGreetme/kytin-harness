@@ -6,7 +6,9 @@
 
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type * as vscodeTypes from 'vscode';
 import {
   KytinExtensionController,
@@ -50,14 +52,44 @@ export * from './views/triLockStage.js';
 
 let activeStatusBar: KytinStatusBarController | null = null;
 
+declare const __filename: string | undefined;
+
 function loadVsCodeApi(): typeof vscodeTypes {
-  const req = createRequire(import.meta.url);
+  const cjsRequire = (globalThis as { require?: NodeRequire }).require;
+  if (typeof cjsRequire === 'function') {
+    return cjsRequire('vscode') as typeof vscodeTypes;
+  }
+  const metaUrl =
+    typeof import.meta?.url === 'string' && import.meta.url.length > 0
+      ? import.meta.url
+      : typeof __filename === 'string' && __filename.length > 0
+        ? pathToFileURL(__filename).href
+        : pathToFileURL(path.join(process.cwd(), 'index.cjs')).href;
+  const req = createRequire(metaUrl);
   return req('vscode') as typeof vscodeTypes;
+}
+
+function resolveWritableWorkspaceFolder(vscode: typeof vscodeTypes): string {
+  const openFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  if (openFolder && openFolder.trim().length > 0) {
+    return openFolder;
+  }
+  const cwd = process.cwd();
+  if (cwd && cwd !== '/' && cwd !== '\\') {
+    return cwd;
+  }
+  const fallbackDir = path.join(os.homedir(), '.kytin', 'workspace');
+  try {
+    fs.mkdirSync(fallbackDir, { recursive: true });
+  } catch {
+    // Ignore fallback mkdir error if homedir is restricted
+  }
+  return fallbackDir;
 }
 
 export async function activate(context: vscodeTypes.ExtensionContext): Promise<void> {
   const vscode = loadVsCodeApi();
-  const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+  const workspaceFolder = resolveWritableWorkspaceFolder(vscode);
 
   const controller = new KytinExtensionController({
     workspaceRoot: workspaceFolder,

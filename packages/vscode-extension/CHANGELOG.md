@@ -2,6 +2,15 @@
 
 All notable changes to the **Kytin Harness** extension are documented in this file.
 
+## [0.1.1] - 2026-12-15
+
+### Fixed
+
+- **CommonJS Extension Host Activation & Sidebar Loading:** Shimmed `import.meta.url` inside the CommonJS `dist/extension.cjs` bundle and hardened `loadVsCodeApi()`, `registerNativeMcpProviderIfSupported()`, and single-file/no-folder workspace fallbacks so the **Kytin Protection** sidebar, status bar pill, all 10 `kytin.*` commands, and 1-time First-Install Onboarding Wizard activate reliably across VS Code, Antigravity IDE, Cursor, Windsurf, and VSCodium.
+- **Explicit Sidebar & Post-Startup Activation:** Added `onView:kytin.sidebarView` and `onStartupFinished` activation events alongside strict nonce + `webview.cspSource` Webview Content-Security-Policy headers.
+- **Light & Dark Theme Icon Visibility:** Upgraded the unframed `256x256` Tri-Lock PNG mark (`media/icon-harness.png`) to Kytin's high-contrast Emerald / Teal / Cobalt palette so it renders crisply on both light/cream editor themes and dark gallery banners.
+- **Bundled Native Engine Auto-Discovery for Standalone MCP:** Added sibling `../resources/kytin-certifier` discovery in `dist/kytin-cli.mjs` and `.mcp.json` generator so external MCP hosts automatically locate the bundled platform sidecar binary.
+
 ## [0.1.0] - 2026-12-04
 
 ### Added

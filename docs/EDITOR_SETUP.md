@@ -55,6 +55,21 @@ claude mcp add kytin-harness -- npx --yes @kytin/cli mcp --transport stdio
 
 Cursor reads `.mcp.json` at the workspace root with `"mcpServers"` out of the box, or you can add the exact same block to `~/.cursor/mcp.json`.
 
+### Google Antigravity (`~/.gemini/config/mcp_config.json`)
+
+Add `kytin-harness` to `~/.gemini/config/mcp_config.json` (using global `kytin` or the bundled `dist/kytin-cli.mjs` inside your installed Antigravity extension, which auto-discovers its sibling bundled `kytin-certifier` binary):
+
+```json
+{
+  "mcpServers": {
+    "kytin-harness": {
+      "command": "kytin",
+      "args": ["mcp", "--transport", "stdio"]
+    }
+  }
+}
+```
+
 ---
 
 ## 2. ACP v1 Configuration (Zed, JetBrains, Cursor, Neovim)
