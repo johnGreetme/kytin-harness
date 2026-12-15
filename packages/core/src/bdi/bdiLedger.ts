@@ -37,6 +37,65 @@ import {
   type WriteGateReceipt,
   type WriteGateReceiptModel,
 } from '../common/types.js';
+import { redactSecretValue } from '../security/secretVault.js';
+
+export const DEFAULT_READ_FILE_EXCERPT_MAX_CHARS = 5_000;
+export const DEFAULT_GREP_EXCERPT_MAX_CHARS = 3_000;
+export const DEFAULT_LIST_DIR_EXCERPT_MAX_CHARS = 2_000;
+export const DEFAULT_TERMINAL_EXCERPT_MAX_CHARS = 3_500;
+export const DEFAULT_DIAGNOSTICS_EXCERPT_MAX_CHARS = 2_500;
+export const DEFAULT_OBSERVATION_EXCERPT_TOTAL_BUDGET_CHARS = 12_000;
+
+/**
+ * Formats file text into a line-numbered, secret-scrubbed bounded excerpt
+ * suitable for inclusion in a `ProposerStepRequest`.
+ */
+export function formatNumberedFileExcerpt(
+  text: string,
+  options: {
+    readonly startLine?: number;
+    readonly totalFileLines?: number;
+    readonly maxChars?: number;
+    readonly secrets?: readonly (string | null | undefined)[];
+  } = {},
+): string {
+  const maxChars = Math.max(256, options.maxChars ?? DEFAULT_READ_FILE_EXCERPT_MAX_CHARS);
+  const startLine = Math.max(1, Math.trunc(options.startLine ?? 1));
+  const scrubbed = redactSecretValue(text, ...(options.secrets ?? []));
+  const lines = scrubbed.split(/\r?\n/);
+  const totalLines = Math.max(options.totalFileLines ?? startLine + lines.length - 1, lines.length);
+
+  const out: string[] = [];
+  let usedChars = 0;
+  let lastLineShown = startLine - 1;
+  let clipped = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineNum = startLine + i;
+    const formatted = `${lineNum}: ${lines[i]!}`;
+    const addition = (out.length > 0 ? 1 : 0) + formatted.length;
+    if (usedChars + addition > maxChars - 120) {
+      if (out.length === 0) {
+        const room = Math.max(64, maxChars - 120);
+        out.push(`${formatted.slice(0, room)}…`);
+        lastLineShown = lineNum;
+      }
+      clipped = true;
+      break;
+    }
+    out.push(formatted);
+    usedChars += addition;
+    lastLineShown = lineNum;
+  }
+
+  const endLineOfSlice = startLine + lines.length - 1;
+  if (clipped || startLine > 1 || endLineOfSlice < totalLines) {
+    out.push(
+      `... [truncated: showed lines ${startLine}-${Math.max(startLine, lastLineShown)} of ${totalLines}; use read_file with startLine/endLine for more]`,
+    );
+  }
+  return out.join('\n');
+}
 
 export type LedgerViolationCode =
   | 'SILENT_CERTIFIED_OVERWRITE'
@@ -78,6 +137,7 @@ export interface EmpiricalObservationBelief {
   readonly sha256: string | null;
   readonly status: ObservationFreshness;
   readonly recordedAt: string;
+  readonly contentExcerpt?: string;
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
@@ -508,6 +568,7 @@ export class BeliefLedger implements IDisposable {
     readonly path?: string | null;
     readonly content?: string;
     readonly sha256?: string | null;
+    readonly contentExcerpt?: string | null;
     readonly metadata?: Readonly<Record<string, unknown>>;
   }): EmpiricalObservationBelief {
     const normalizedPath =
@@ -520,22 +581,31 @@ export class BeliefLedger implements IDisposable {
 
     if (normalizedPath && computedSha) {
       this._observations = this._observations.map((obs) => {
-        if (obs.path === normalizedPath && obs.status === 'FRESH' && obs.sha256 !== computedSha) {
-          return Object.freeze({ ...obs, status: 'STALE' as const });
+        if (obs.path === normalizedPath && obs.sha256 !== computedSha) {
+          if (obs.status === 'FRESH' || obs.contentExcerpt !== undefined) {
+            const { contentExcerpt: _evicted, ...rest } = obs;
+            return Object.freeze({ ...rest, status: 'STALE' as const });
+          }
         }
         return obs;
       });
     }
 
+    const cleanExcerpt =
+      typeof params.contentExcerpt === 'string' && params.contentExcerpt.trim().length > 0
+        ? redactSecretValue(params.contentExcerpt)
+        : undefined;
+
     const entry: EmpiricalObservationBelief = Object.freeze({
       id: `obs-${this._nextObsSeq++}`,
       tier: 'EMPIRICAL_OBSERVATION',
       tool: params.tool,
-      summary: params.summary,
+      summary: redactSecretValue(params.summary),
       path: normalizedPath,
       sha256: computedSha,
       status: 'FRESH',
       recordedAt: new Date().toISOString(),
+      ...(cleanExcerpt !== undefined ? { contentExcerpt: cleanExcerpt } : {}),
       metadata: params.metadata ? Object.freeze({ ...params.metadata }) : undefined,
     });
 
@@ -548,14 +618,25 @@ export class BeliefLedger implements IDisposable {
     readonly path: string;
     readonly content: string;
     readonly summary?: string;
+    readonly contentExcerpt?: string | null;
   }): EmpiricalObservationBelief {
     const digest = sha256Hex(params.content);
     const normalizedPath = normalizeObservationKeyPath(params.path);
+    const excerpt =
+      params.contentExcerpt !== undefined
+        ? params.contentExcerpt
+        : params.content.length > 0
+          ? formatNumberedFileExcerpt(params.content, {
+              startLine: 1,
+              maxChars: DEFAULT_READ_FILE_EXCERPT_MAX_CHARS,
+            })
+          : undefined;
     return this.recordObservation({
       tool: 'read_file',
       path: normalizedPath,
       sha256: digest,
       summary: params.summary ?? `Read ${normalizedPath} (sha256:${digest.slice(0, 12)})`,
+      contentExcerpt: excerpt,
     });
   }
 
@@ -565,14 +646,22 @@ export class BeliefLedger implements IDisposable {
     let flipped = 0;
 
     this._observations = this._observations.map((obs) => {
-      if (obs.path !== normalizedPath || obs.status !== 'FRESH') {
+      if (obs.path !== normalizedPath) {
         return obs;
       }
       if (normalizedNewSha !== undefined && obs.sha256?.toLowerCase() === normalizedNewSha) {
         return obs;
       }
-      flipped += 1;
-      return Object.freeze({ ...obs, status: 'STALE' as const });
+      if (obs.status === 'FRESH') {
+        flipped += 1;
+        const { contentExcerpt: _evicted, ...rest } = obs;
+        return Object.freeze({ ...rest, status: 'STALE' as const });
+      }
+      if (obs.contentExcerpt !== undefined) {
+        const { contentExcerpt: _evicted, ...rest } = obs;
+        return Object.freeze({ ...rest, status: 'STALE' as const });
+      }
+      return obs;
     });
 
     if (flipped > 0) {
@@ -591,18 +680,26 @@ export class BeliefLedger implements IDisposable {
         obs.tool === 'grep_search' ||
         obs.tool === 'find_symbols' ||
         obs.tool === 'read_diagnostics';
-      if (!isFileScoped || obs.status !== 'FRESH') {
+      if (!isFileScoped) {
         return obs;
       }
-      flipped += 1;
-      return Object.freeze({
-        ...obs,
-        status: 'STALE' as const,
-        metadata: Object.freeze({
-          ...(obs.metadata ?? {}),
-          staleReason: reason,
-        }),
-      });
+      if (obs.status === 'FRESH') {
+        flipped += 1;
+        const { contentExcerpt: _evicted, ...rest } = obs;
+        return Object.freeze({
+          ...rest,
+          status: 'STALE' as const,
+          metadata: Object.freeze({
+            ...(obs.metadata ?? {}),
+            staleReason: reason,
+          }),
+        });
+      }
+      if (obs.contentExcerpt !== undefined) {
+        const { contentExcerpt: _evicted, ...rest } = obs;
+        return Object.freeze({ ...rest, status: 'STALE' as const });
+      }
+      return obs;
     });
 
     if (flipped > 0) {
@@ -692,6 +789,19 @@ export class BeliefLedger implements IDisposable {
     return Array.from(seen);
   }
 
+  public getCoreRepeatCount(coreHash: string): number {
+    if (!coreHash) {
+      return 0;
+    }
+    let count = 0;
+    for (const h of this._hypotheses) {
+      if (h.status === 'FALSIFIED' && h.coreHash === coreHash) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   public getRepeatedCoreCount(): number {
     const counts = new Map<string, number>();
     let maxRepeats = 0;
@@ -728,15 +838,88 @@ export class BeliefLedger implements IDisposable {
     return [...activeCertified, ...activeHyps, ...falsifiedHyps];
   }
 
-  public getRecentObservationDigests(limit = 8): ProposerObservationDigest[] {
-    return this._observations.slice(-limit).map((obs) => ({
-      id: obs.id,
-      tool: obs.tool,
-      summary: obs.summary,
-      path: obs.path,
-      sha256: obs.sha256,
-      status: obs.status,
-    }));
+  public getRecentObservationDigests(
+    limit = 8,
+    options?: { readonly maxTotalExcerptChars?: number },
+  ): ProposerObservationDigest[] {
+    const slice = this._observations.slice(-limit);
+    const totalBudget = Math.max(
+      0,
+      options?.maxTotalExcerptChars ?? DEFAULT_OBSERVATION_EXCERPT_TOTAL_BUDGET_CHARS,
+    );
+
+    const priorityOf = (obs: EmpiricalObservationBelief): number => {
+      if (obs.tool === 'run_terminal') {
+        const exitCode = obs.metadata?.['exitCode'];
+        if (typeof exitCode === 'number' && exitCode !== 0) {
+          return 0; // Highest priority: failing terminal stderr/stdout
+        }
+      }
+      if (obs.tool === 'read_diagnostics') {
+        const errCount = obs.metadata?.['errorCount'];
+        if (
+          obs.metadata?.['preApplyGateBlocked'] === true ||
+          (typeof errCount === 'number' && errCount > 0)
+        ) {
+          return 0; // Highest priority: blocking errors/diagnostics
+        }
+      }
+      if (obs.tool === 'read_file') {
+        return 1; // Second priority: newest target file slices
+      }
+      return 2; // Third priority: grep_search, list_dir, find_symbols, passing commands
+    };
+
+    const prioritizedIndices = slice
+      .map((obs, idx) => ({ obs, idx, prio: priorityOf(obs) }))
+      .filter(
+        (item) =>
+          item.obs.status === 'FRESH' &&
+          typeof item.obs.contentExcerpt === 'string' &&
+          item.obs.contentExcerpt.length > 0,
+      )
+      .sort((a, b) => {
+        if (a.prio !== b.prio) {
+          return a.prio - b.prio;
+        }
+        return b.idx - a.idx; // Newest first within the same priority tier
+      });
+
+    const allocatedExcerpts = new Map<number, string>();
+    let remainingBudget = totalBudget;
+
+    for (const item of prioritizedIndices) {
+      if (remainingBudget <= 0) {
+        break;
+      }
+      const rawExcerpt = item.obs.contentExcerpt!;
+      if (rawExcerpt.length <= remainingBudget) {
+        allocatedExcerpts.set(item.idx, rawExcerpt);
+        remainingBudget -= rawExcerpt.length;
+      } else if (remainingBudget >= 200) {
+        const marker = '\n... [truncated to fit observation budget]';
+        const room = Math.max(64, remainingBudget - marker.length);
+        const isFailingTerminal = item.prio === 0 && item.obs.tool === 'run_terminal';
+        const clipped = isFailingTerminal
+          ? `... [earlier output omitted]\n${rawExcerpt.slice(-room)}`
+          : `${rawExcerpt.slice(0, room)}${marker}`;
+        allocatedExcerpts.set(item.idx, clipped);
+        remainingBudget = 0;
+      }
+    }
+
+    return slice.map((obs, idx) => {
+      const excerpt = allocatedExcerpts.get(idx);
+      return {
+        id: obs.id,
+        tool: obs.tool,
+        summary: obs.summary,
+        path: obs.path,
+        sha256: obs.sha256,
+        status: obs.status,
+        ...(excerpt !== undefined ? { contentExcerpt: excerpt } : {}),
+      };
+    });
   }
 
   public getTotalObservationCount(): number {

@@ -22,6 +22,7 @@ import {
 } from '../common/diffHunks.js';
 import {
   NodeKytinFs,
+  WorkspaceConfinementError,
   isPathWithinWorkspace,
   normalizePosixPath,
   resolveWorkspacePathWithFs,
@@ -47,13 +48,36 @@ import {
   type TrackedPremiseInput,
   type WriteGateReceipt,
 } from '../common/types.js';
+import { isProtectedGovernancePath } from '../security/agentHookEvaluator.js';
+import { redactSecretValue } from '../security/secretVault.js';
 import { classifyShellCommand } from '../security/shellGuard.js';
-import type {
-  ApplyCertifiedManifestOptions,
-  ApplyCertifiedManifestResult,
-  KytinWriteGateInterceptor,
+import { evaluateResinPredicates, parseResinFile } from '../workspace/resinInvariants.js';
+import {
+  WriteGateResinPredicateError,
+  type ApplyCertifiedManifestOptions,
+  type ApplyCertifiedManifestResult,
+  type KytinWriteGateInterceptor,
 } from '../writegate/writeGateInterceptor.js';
-import type { BeliefLedger, EmpiricalObservationBelief } from './bdiLedger.js';
+import {
+  DEFAULT_DIAGNOSTICS_EXCERPT_MAX_CHARS,
+  DEFAULT_GREP_EXCERPT_MAX_CHARS,
+  DEFAULT_LIST_DIR_EXCERPT_MAX_CHARS,
+  DEFAULT_READ_FILE_EXCERPT_MAX_CHARS,
+  DEFAULT_TERMINAL_EXCERPT_MAX_CHARS,
+  formatNumberedFileExcerpt,
+  type BeliefLedger,
+  type EmpiricalObservationBelief,
+} from './bdiLedger.js';
+
+export class ToolArgumentError extends Error {
+  public readonly toolName: string;
+
+  public constructor(toolName: string, message: string) {
+    super(message);
+    this.name = 'ToolArgumentError';
+    this.toolName = toolName;
+  }
+}
 
 export class PolicyToolDeniedError extends Error {
   public readonly activePolicy: PolicyAction;
@@ -247,6 +271,7 @@ export interface ToolRegistryOptions {
   readonly workerId?: string;
   readonly diagnosticsProvider?: IKytinDiagnosticsProvider | null;
   readonly symbolProvider?: IKytinSymbolProvider | null;
+  readonly getRedactionSecrets?: () => readonly (string | null | undefined)[];
 }
 
 export interface ToolDispatchContext {
@@ -289,6 +314,186 @@ const DECLARATION_PATTERNS: ReadonlyArray<{
   { kind: 'interface', regex: /^\s*type\s+([A-Za-z_]\w*)\s+interface\b/ },
 ];
 
+function formatGrepExcerpt(
+  matches: readonly GrepMatchItem[],
+  secrets: readonly (string | null | undefined)[],
+  maxChars = DEFAULT_GREP_EXCERPT_MAX_CHARS,
+): string | undefined {
+  if (matches.length === 0) {
+    return undefined;
+  }
+  const out: string[] = [];
+  let used = 0;
+  let shown = 0;
+  for (const m of matches) {
+    const line = redactSecretValue(`${m.path}:${m.lineNumber}: ${m.lineText.trim()}`, ...secrets);
+    const addition = (out.length > 0 ? 1 : 0) + line.length;
+    if (used + addition > maxChars - 64) {
+      if (out.length === 0) {
+        out.push(`${line.slice(0, Math.max(64, maxChars - 64))}…`);
+        shown = 1;
+      }
+      break;
+    }
+    out.push(line);
+    used += addition;
+    shown += 1;
+  }
+  const remaining = matches.length - shown;
+  if (remaining > 0) {
+    out.push(`... [+${remaining} more match(es)]`);
+  }
+  return out.join('\n');
+}
+
+function formatListDirExcerpt(
+  entries: readonly string[],
+  secrets: readonly (string | null | undefined)[],
+  maxChars = DEFAULT_LIST_DIR_EXCERPT_MAX_CHARS,
+): string | undefined {
+  if (entries.length === 0) {
+    return '(empty directory)';
+  }
+  const out: string[] = [];
+  let used = 0;
+  let shown = 0;
+  for (const entry of entries) {
+    const safe = redactSecretValue(entry, ...secrets);
+    const addition = (out.length > 0 ? 1 : 0) + safe.length;
+    if (used + addition > maxChars - 48) {
+      break;
+    }
+    out.push(safe);
+    used += addition;
+    shown += 1;
+  }
+  const remaining = entries.length - shown;
+  if (remaining > 0) {
+    out.push(`... [+${remaining} more entries]`);
+  }
+  return out.join('\n');
+}
+
+function takeTailClipped(text: string, budget: number): { readonly text: string; readonly clipped: boolean } {
+  if (text.length <= budget) {
+    return { text, clipped: false };
+  }
+  const prefix = '... [earlier output truncated]\n';
+  const room = Math.max(32, budget - prefix.length);
+  return {
+    text: `${prefix}${text.slice(-room)}`,
+    clipped: true,
+  };
+}
+
+function formatTerminalExcerpt(
+  shellResult: GuardedShellResult,
+  secrets: readonly (string | null | undefined)[],
+  maxChars = DEFAULT_TERMINAL_EXCERPT_MAX_CHARS,
+): string | undefined {
+  const cleanStderr = redactSecretValue(shellResult.stderr ?? '', ...secrets).trim();
+  const cleanStdout = redactSecretValue(shellResult.stdout ?? '', ...secrets).trim();
+  if (!cleanStderr && !cleanStdout) {
+    return undefined;
+  }
+
+  const sections: string[] = [];
+  if (shellResult.exitCode !== 0) {
+    // Prioritize tail of failing stderr first, then tail of stdout with remaining budget.
+    const stderrCap = cleanStdout ? Math.floor(maxChars * 0.68) : maxChars - 32;
+    let remaining = maxChars - 32;
+    if (cleanStderr) {
+      const tail = takeTailClipped(cleanStderr, Math.min(stderrCap, remaining));
+      const block = `[stderr${tail.clipped ? ' (tail)' : ''}]\n${tail.text}`;
+      sections.push(block);
+      remaining = Math.max(0, remaining - block.length - 2);
+    }
+    if (cleanStdout && remaining >= 80) {
+      const tail = takeTailClipped(cleanStdout, remaining);
+      sections.push(`[stdout${tail.clipped ? ' (tail)' : ''}]\n${tail.text}`);
+    }
+  } else {
+    let remaining = maxChars - 32;
+    if (cleanStderr) {
+      const stderrCap = cleanStdout ? Math.floor(maxChars * 0.35) : remaining;
+      const tail = takeTailClipped(cleanStderr, Math.min(stderrCap, remaining));
+      const block = `[stderr${tail.clipped ? ' (tail)' : ''}]\n${tail.text}`;
+      sections.push(block);
+      remaining = Math.max(0, remaining - block.length - 2);
+    }
+    if (cleanStdout && remaining >= 80) {
+      const tail = takeTailClipped(cleanStdout, remaining);
+      sections.push(`[stdout${tail.clipped ? ' (tail)' : ''}]\n${tail.text}`);
+    }
+  }
+
+  return sections.length > 0 ? sections.join('\n\n') : undefined;
+}
+
+function formatDiagnosticsExcerpt(
+  diagnostics: readonly DiagnosticEntry[],
+  secrets: readonly (string | null | undefined)[],
+  maxChars = DEFAULT_DIAGNOSTICS_EXCERPT_MAX_CHARS,
+): string | undefined {
+  if (diagnostics.length === 0) {
+    return undefined;
+  }
+  const out: string[] = [];
+  let used = 0;
+  let shown = 0;
+  for (const d of diagnostics) {
+    const codePart = d.code ? ` (${d.code})` : '';
+    const line = redactSecretValue(
+      `${d.path}:${d.startLineNumber}:${d.startColumn} [${d.severity}]${codePart} ${d.message}`,
+      ...secrets,
+    );
+    const addition = (out.length > 0 ? 1 : 0) + line.length;
+    if (used + addition > maxChars - 48) {
+      break;
+    }
+    out.push(line);
+    used += addition;
+    shown += 1;
+  }
+  const remaining = diagnostics.length - shown;
+  if (remaining > 0) {
+    out.push(`... [+${remaining} more diagnostic(s)]`);
+  }
+  return out.join('\n');
+}
+
+function formatSymbolsExcerpt(
+  symbols: readonly WorkspaceSymbolEntry[],
+  secrets: readonly (string | null | undefined)[],
+  maxChars = DEFAULT_LIST_DIR_EXCERPT_MAX_CHARS,
+): string | undefined {
+  if (symbols.length === 0) {
+    return undefined;
+  }
+  const out: string[] = [];
+  let used = 0;
+  let shown = 0;
+  for (const s of symbols) {
+    const sigPart = s.signature ? ` — ${s.signature}` : '';
+    const line = redactSecretValue(
+      `${s.path}:${s.lineNumber} [${s.kind}] ${s.name}${sigPart}`,
+      ...secrets,
+    );
+    const addition = (out.length > 0 ? 1 : 0) + line.length;
+    if (used + addition > maxChars - 48) {
+      break;
+    }
+    out.push(line);
+    used += addition;
+    shown += 1;
+  }
+  const remaining = symbols.length - shown;
+  if (remaining > 0) {
+    out.push(`... [+${remaining} more symbol(s)]`);
+  }
+  return out.join('\n');
+}
+
 export class ToolRegistry {
   private readonly _fs: IKytinFs;
   private readonly _runtime: IToolRegistryEngineBridge;
@@ -298,6 +503,7 @@ export class ToolRegistry {
   private _symbolProvider: IKytinSymbolProvider | null;
   private _workspaceRootPath: string;
   private _workerId?: string;
+  private readonly _getRedactionSecrets?: () => readonly (string | null | undefined)[];
 
   private readonly _virtualBuffers = new Map<string, DraftedPatchCandidate>();
   private _latestCandidate: DraftedPatchCandidate | null = null;
@@ -311,6 +517,15 @@ export class ToolRegistry {
     this._symbolProvider = options.symbolProvider ?? null;
     this._workspaceRootPath = normalizePosixPath(options.workspaceRootPath || '/workspace');
     this._workerId = options.workerId;
+    this._getRedactionSecrets = options.getRedactionSecrets;
+  }
+
+  private _secrets(): readonly (string | null | undefined)[] {
+    try {
+      return this._getRedactionSecrets ? this._getRedactionSecrets() : [];
+    } catch {
+      return [];
+    }
   }
 
   public get workspaceRootPath(): string {
@@ -417,7 +632,7 @@ export class ToolRegistry {
   private async _executeReadFile(args: Record<string, unknown>): Promise<ToolDispatchResult> {
     const rawPath = typeof args['path'] === 'string' ? args['path'] : '';
     if (!rawPath.trim()) {
-      throw new Error('read_file requires a non-empty "path" argument.');
+      throw new ToolArgumentError('read_file', 'read_file requires a non-empty "path" argument.');
     }
 
     const absPath = await resolveWorkspacePathWithFs(
@@ -435,19 +650,27 @@ export class ToolRegistry {
     const endLine =
       typeof args['endLine'] === 'number' ? Math.max(1, Math.trunc(args['endLine'])) : null;
 
+    const allLines = fullText.split(/\r?\n/);
     let returnedText = fullText;
     if (startLine !== null || endLine !== null) {
-      const lines = fullText.split(/\r?\n/);
       const fromIdx = (startLine ?? 1) - 1;
-      const toIdx = endLine ?? lines.length;
-      returnedText = lines.slice(fromIdx, toIdx).join('\n');
+      const toIdx = endLine ?? allLines.length;
+      returnedText = allLines.slice(fromIdx, toIdx).join('\n');
     }
+
+    const contentExcerpt = formatNumberedFileExcerpt(returnedText, {
+      startLine: startLine ?? 1,
+      totalFileLines: allLines.length,
+      maxChars: DEFAULT_READ_FILE_EXCERPT_MAX_CHARS,
+      secrets: this._secrets(),
+    });
 
     const observation = this._ledger.recordObservation({
       tool: 'read_file',
       path: relPath,
       sha256: digest,
       summary: `Read ${relPath} (${fullText.length} bytes, sha256:${digest.slice(0, 12)})`,
+      contentExcerpt,
     });
 
     return {
@@ -481,6 +704,7 @@ export class ToolRegistry {
       tool: 'list_dir',
       path: relPath,
       summary: `Listed ${relPath} (${entries.length} entries)`,
+      contentExcerpt: formatListDirExcerpt(entries, this._secrets()),
       metadata: { entries },
     });
 
@@ -543,7 +767,7 @@ export class ToolRegistry {
   private async _executeGrepSearch(args: Record<string, unknown>): Promise<ToolDispatchResult> {
     const query = typeof args['query'] === 'string' ? args['query'] : '';
     if (!query) {
-      throw new Error('grep_search requires a non-empty "query" string.');
+      throw new ToolArgumentError('grep_search', 'grep_search requires a non-empty "query" string.');
     }
 
     const rawPath = typeof args['path'] === 'string' && args['path'].trim() ? args['path'] : '.';
@@ -557,7 +781,17 @@ export class ToolRegistry {
       typeof args['maxResults'] === 'number'
         ? Math.min(200, Math.max(1, Math.trunc(args['maxResults'])))
         : 50;
-    const matcher = args['isRegex'] === true ? new RegExp(query) : null;
+    let matcher: RegExp | null = null;
+    if (args['isRegex'] === true) {
+      try {
+        matcher = new RegExp(query);
+      } catch (err) {
+        throw new ToolArgumentError(
+          'grep_search',
+          `Invalid grep_search regex "${query}": ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
 
     const targetFiles: string[] = [];
     await this._collectWorkspaceFiles(absPath, targetFiles);
@@ -595,6 +829,7 @@ export class ToolRegistry {
       tool: 'grep_search',
       path: toWorkspaceRelativePath(absPath, this._workspaceRootPath),
       summary: `Searched "${query}" -> ${matches.length} match(es)`,
+      contentExcerpt: formatGrepExcerpt(matches, this._secrets()),
       metadata: { matchCount: matches.length },
     });
 
@@ -637,14 +872,16 @@ export class ToolRegistry {
       { signal },
     );
 
+    const secrets = this._secrets();
     const observation = this._ledger.recordObservation({
       tool: 'run_terminal',
       summary: `Ran "${shellResult.command}" -> exit ${shellResult.exitCode} (${shellResult.durationMs}ms)`,
+      contentExcerpt: formatTerminalExcerpt(shellResult, secrets),
       metadata: {
         command: shellResult.command,
         exitCode: shellResult.exitCode,
-        stdout: shellResult.stdout,
-        stderr: shellResult.stderr,
+        stdout: redactSecretValue(shellResult.stdout, ...secrets),
+        stderr: redactSecretValue(shellResult.stderr, ...secrets),
         truncated: shellResult.truncated,
       },
     });
@@ -697,6 +934,7 @@ export class ToolRegistry {
       tool: 'read_diagnostics',
       path: filterRelPath,
       summary: `Diagnostics (${scopeLabel}): ${errorCount} error(s), ${warningCount} warning(s) (${diagnostics.length} total)`,
+      contentExcerpt: formatDiagnosticsExcerpt(diagnostics, this._secrets()),
       metadata: {
         diagnostics,
         errorCount,
@@ -715,7 +953,7 @@ export class ToolRegistry {
   private async _executeFindSymbols(args: Record<string, unknown>): Promise<ToolDispatchResult> {
     const query = typeof args['query'] === 'string' ? args['query'].trim() : '';
     if (!query) {
-      throw new Error('find_symbols requires a non-empty "query" string.');
+      throw new ToolArgumentError('find_symbols', 'find_symbols requires a non-empty "query" string.');
     }
 
     const rawPath =
@@ -752,6 +990,7 @@ export class ToolRegistry {
       tool: 'find_symbols',
       path: relTarget,
       summary: `Symbols "${query}" -> ${symbols.length} symbol(s)`,
+      contentExcerpt: formatSymbolsExcerpt(symbols, this._secrets()),
       metadata: {
         query,
         symbols,
@@ -822,11 +1061,77 @@ export class ToolRegistry {
     });
     const relPath = toWorkspaceRelativePath(absPath, this._workspaceRootPath);
     if (!relPath || relPath === '.' || relPath.split('/').includes('.git')) {
-      throw new Error(
+      throw new WorkspaceConfinementError(
+        'GIT_INTERNAL_FORBIDDEN',
         `Invalid manifest path "${rawPath}": must target a workspace file outside .git/.`,
+        rawPath,
+      );
+    }
+    if (isProtectedGovernancePath(relPath)) {
+      throw new WorkspaceConfinementError(
+        'WORKSPACE_ESCAPE',
+        `Governance-path self-tampering blocked: autonomous draft_patch cannot modify "${relPath}".`,
+        relPath,
       );
     }
     return { absPath, relPath };
+  }
+
+  private async _evaluateLocalResinBeforeCertify(
+    manifest: PatchManifest,
+    originals: ReadonlyMap<string, string | null>,
+  ): Promise<void> {
+    const candidateFiles: Array<{ readonly path: string; readonly content: string }> = [];
+    for (const op of manifest.operations) {
+      if (op.op === 'create' || op.op === 'modify') {
+        candidateFiles.push({
+          path: op.path,
+          content: op.content ?? '',
+        });
+      } else if (op.op === 'rename' && op.newPath) {
+        candidateFiles.push({
+          path: op.newPath,
+          content: op.content !== undefined ? op.content : (originals.get(op.path) ?? ''),
+        });
+      }
+    }
+    if (candidateFiles.length === 0) {
+      return;
+    }
+
+    const resinAbsPath = await resolveWorkspacePathWithFs(
+      this._fs,
+      '.kytin/invariants.resin',
+      this._workspaceRootPath,
+      { forbidGitInternal: true, context: 'draft_patch:invariants.resin' },
+    );
+    let resinText: string | null = null;
+    try {
+      if (await this._fs.exists(resinAbsPath)) {
+        resinText = await this._fs.readFile(resinAbsPath);
+      }
+    } catch {
+      resinText = null;
+    }
+
+    if (!resinText || !resinText.trim()) {
+      return;
+    }
+
+    const parsedResin = parseResinFile(resinText, { expandIncludes: true });
+    const hardBlocks = parsedResin.blocks.filter(
+      (block) => !block.deprecated && block.severity === 'hard',
+    );
+    if (hardBlocks.length === 0) {
+      return;
+    }
+
+    const predicateViolations = evaluateResinPredicates(hardBlocks, candidateFiles, {
+      workspaceRoot: this._workspaceRootPath,
+    });
+    if (predicateViolations.length > 0) {
+      throw new WriteGateResinPredicateError(predicateViolations);
+    }
   }
 
   private async _readOriginalsForManifest(manifest: PatchManifest): Promise<{
@@ -893,14 +1198,20 @@ export class ToolRegistry {
 
     if (rawOpsArg !== null) {
       if (rawOpsArg.length === 0) {
-        throw new Error('draft_patch manifest requires a non-empty "operations" array.');
+        throw new ToolArgumentError(
+          'draft_patch',
+          'draft_patch manifest requires a non-empty "operations" array.',
+        );
       }
 
       const normalizedOps: PatchFileOperation[] = [];
       for (let idx = 0; idx < rawOpsArg.length; idx++) {
         const rawItem = rawOpsArg[idx];
         if (!rawItem || typeof rawItem !== 'object') {
-          throw new Error(`draft_patch operation[${idx}] must be an object.`);
+          throw new ToolArgumentError(
+            'draft_patch',
+            `draft_patch operation[${idx}] must be an object.`,
+          );
         }
         const rec = rawItem as Record<string, unknown>;
         const opKind = rec['op'] as PatchFileOpKind;
@@ -910,11 +1221,17 @@ export class ToolRegistry {
           opKind !== 'rename' &&
           opKind !== 'delete'
         ) {
-          throw new Error(`draft_patch operation[${idx}] has unsupported op "${String(opKind)}".`);
+          throw new ToolArgumentError(
+            'draft_patch',
+            `draft_patch operation[${idx}] has unsupported op "${String(opKind)}".`,
+          );
         }
         const rawSrc = typeof rec['path'] === 'string' ? rec['path'] : '';
         if (!rawSrc.trim()) {
-          throw new Error(`draft_patch operation[${idx}] requires a non-empty "path".`);
+          throw new ToolArgumentError(
+            'draft_patch',
+            `draft_patch operation[${idx}] requires a non-empty "path".`,
+          );
         }
         const srcResolved = await this._resolveSafeManifestRelPath(
           rawSrc,
@@ -925,19 +1242,26 @@ export class ToolRegistry {
         if (opKind === 'rename') {
           const rawDst = typeof rec['newPath'] === 'string' ? rec['newPath'] : '';
           if (!rawDst.trim()) {
-            throw new Error(`draft_patch rename operation[${idx}] requires "newPath".`);
+            throw new ToolArgumentError(
+              'draft_patch',
+              `draft_patch rename operation[${idx}] requires "newPath".`,
+            );
           }
           dstRel = (
             await this._resolveSafeManifestRelPath(rawDst, `draft_patch:op[${idx}].newPath`)
           ).relPath;
         } else if (rec['newPath'] !== undefined) {
-          throw new Error(`draft_patch "${opKind}" operation[${idx}] cannot specify "newPath".`);
+          throw new ToolArgumentError(
+            'draft_patch',
+            `draft_patch "${opKind}" operation[${idx}] cannot specify "newPath".`,
+          );
         }
 
         let opContent: string | undefined;
         if (opKind === 'create' || opKind === 'modify') {
           if (typeof rec['content'] !== 'string') {
-            throw new Error(
+            throw new ToolArgumentError(
+              'draft_patch',
               `draft_patch "${opKind}" operation[${idx}] requires string "content".`,
             );
           }
@@ -945,7 +1269,10 @@ export class ToolRegistry {
         } else if (opKind === 'rename' && typeof rec['content'] === 'string') {
           opContent = rec['content'];
         } else if (opKind === 'delete' && rec['content'] !== undefined) {
-          throw new Error(`draft_patch "delete" operation[${idx}] cannot specify "content".`);
+          throw new ToolArgumentError(
+            'draft_patch',
+            `draft_patch "delete" operation[${idx}] cannot specify "content".`,
+          );
         }
 
         const prevSha =
@@ -992,10 +1319,13 @@ export class ToolRegistry {
       const rawPath = typeof args['path'] === 'string' ? args['path'] : '';
       const rawContent = typeof args['content'] === 'string' ? args['content'] : '';
       if (!rawPath.trim()) {
-        throw new Error('draft_patch requires a non-empty target "path".');
+        throw new ToolArgumentError('draft_patch', 'draft_patch requires a non-empty target "path".');
       }
       if (!rawContent.trim()) {
-        throw new Error('draft_patch requires non-empty candidate "content".');
+        throw new ToolArgumentError(
+          'draft_patch',
+          'draft_patch requires non-empty candidate "content".',
+        );
       }
 
       const resolved = await this._resolveSafeManifestRelPath(rawPath, `draft_patch:${rawPath}`);
@@ -1071,6 +1401,9 @@ export class ToolRegistry {
       isSingleFileLegacy,
       certifyRequest,
     };
+
+    // Fix 1C: Fast-fail local structural `.resin` evaluation BEFORE invoking Z3/sidecar.
+    await this._evaluateLocalResinBeforeCertify(manifest, originals);
 
     this._virtualBuffers.set(relPath, candidate);
     this._latestCandidate = candidate;

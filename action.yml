@@ -26,7 +26,7 @@ inputs:
   release-tag:
     description: "Kytin Harness release tag providing standalone kytin-cli.mjs + kytin-cli.mjs.sha256."
     required: false
-    default: "v0.2.0"
+    default: "v0.2.1"
   engine-release-tag:
     description: "Kytin Certifier binary-only release tag providing kytin-certifier-linux-x64.tar.gz + SHA256SUMS.txt."
     required: false

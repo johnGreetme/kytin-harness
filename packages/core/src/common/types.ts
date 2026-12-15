@@ -755,6 +755,7 @@ export interface ProposerObservationDigest {
   readonly path?: string | null;
   readonly sha256?: string | null;
   readonly status?: ObservationFreshness;
+  readonly contentExcerpt?: string;
 }
 
 export interface ProposerStepRequest {

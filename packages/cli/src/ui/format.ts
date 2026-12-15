@@ -14,7 +14,7 @@ import {
   type WriteGateReceipt,
 } from '@kytin/core';
 
-export const KYTIN_CLI_VERSION = '0.2.0';
+export const KYTIN_CLI_VERSION = '0.2.1';
 export const KYTIN_HERO_SLOGAN = 'Proof before disk.';
 export const KYTIN_HERO_SUBHEADING =
   'Deterministic verification for AI coding agents—in any editor.';

@@ -1,6 +1,6 @@
 {
   "name": "@kytin/mcp-server",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Kytin Harness Universal MCP Server — Proof before disk for VS Code, Cursor & Claude Code.",
   "license": "MIT",
   "type": "module",
@@ -35,7 +35,7 @@
     "dist"
   ],
   "dependencies": {
-    "@kytin/core": "0.2.0"
+    "@kytin/core": "0.2.1"
   },
   "scripts": {
     "build": "tsc -p ../core/tsconfig.json && tsc -p tsconfig.json",

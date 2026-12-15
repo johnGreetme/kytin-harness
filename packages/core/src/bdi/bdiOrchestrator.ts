@@ -15,6 +15,7 @@ import {
   DisposableStore,
   KytinEmitter,
   NodeKytinFs,
+  WorkspaceConfinementError,
   isAbortError,
   normalizePosixPath,
   resolveWorkspacePathWithFs,
@@ -86,11 +87,17 @@ import {
   type WriteGateReceipt,
 } from '../common/types.js';
 import { KytinVramMonitor } from '../hardware/vramMonitor.js';
+import { AirGapEgressBlockedError } from '../security/airGapGuard.js';
 import { GuardedShellExecutor } from '../security/guardedShellExecutor.js';
 import type { KytinReceiptLedgerSigner } from '../security/receiptLedgerSigner.js';
 import type { KytinRoutingConfigStore } from '../security/routingConfigStore.js';
-import type { KytinSecretVault } from '../security/secretVault.js';
-import { parseResinFile } from '../workspace/resinInvariants.js';
+import {
+  InvalidBYOKKeyError,
+  SecretVaultUnavailableError,
+  type KytinSecretVault,
+} from '../security/secretVault.js';
+import { ShellWriteGateBypassError } from '../security/shellGuard.js';
+import { parseResinFile, type ResinInvariantBlock } from '../workspace/resinInvariants.js';
 import {
   KytinCheckpointService,
   type WorkspaceCheckpointRecord,
@@ -122,7 +129,9 @@ import {
 } from './sessionStore.js';
 import {
   getAllowedToolsForPolicy,
+  POLICY_ALLOWED_TOOLS,
   PolicyToolDeniedError,
+  ToolArgumentError,
   ToolRegistry,
   type DraftedPatchCandidate,
   type IKytinDiagnosticsProvider,
@@ -131,6 +140,8 @@ import {
 
 export const DEFAULT_MAX_BDI_STEPS = 12;
 export const MAX_WHY_DEPTH = 4;
+export const DEFAULT_MAX_CONSECUTIVE_REJECTIONS = 3;
+export const REPEATED_CORE_PIVOT_THRESHOLD = 2;
 
 export type CouragePivotUserAction = 'SUPPLY_FACT' | 'PIVOT_STRATEGY' | 'DEFER_REM';
 
@@ -435,7 +446,9 @@ export interface BdiOrchestratorOptions {
   readonly workspaceRootPath?: string;
   readonly workerId?: string;
   readonly maxSteps?: number;
+  readonly maxConsecutiveRejections?: number;
   readonly epistemicProbeMinObservations?: number;
+  readonly getRedactionSecrets?: () => readonly (string | null | undefined)[];
   readonly initialAutonomyMode?: BdiAutonomyMode;
   readonly initialComposerMode?: ComposerMode;
   readonly initialProvider?: ProviderChoice;
@@ -540,6 +553,7 @@ export class BdiOrchestrator implements IDisposable {
   private _workspaceRootPath: string;
   private readonly _workerId?: string;
   private _maxSteps: number;
+  private readonly _maxConsecutiveRejections: number;
   private readonly _epistemicProbeMinObservations: number;
   private _autonomyMode: BdiAutonomyMode;
   private _composerMode: ComposerMode;
@@ -583,6 +597,9 @@ export class BdiOrchestrator implements IDisposable {
   private _lastReceiptFilePath: string | null = null;
   private _lastError: string | null = null;
   private _rejectionFeedback: string | null = null;
+  private _consecutiveRejectionCount = 0;
+  private _consecutiveRejectionSummaries: string[] = [];
+  private _preserveSymbolicRevisePolicyForNextStep = false;
   private _probeBaselineObsCount = 0;
   private _desireSeq = 1;
 
@@ -604,6 +621,10 @@ export class BdiOrchestrator implements IDisposable {
     this._workspaceId = options.workspaceId ?? 'kytin_workspace';
     this._workerId = options.workerId;
     this._maxSteps = options.maxSteps ?? DEFAULT_MAX_BDI_STEPS;
+    this._maxConsecutiveRejections = Math.max(
+      1,
+      Math.trunc(options.maxConsecutiveRejections ?? DEFAULT_MAX_CONSECUTIVE_REJECTIONS),
+    );
     this._epistemicProbeMinObservations = options.epistemicProbeMinObservations ?? 2;
     this._autonomyMode = options.initialAutonomyMode ?? 'manual';
     this._composerMode = options.initialComposerMode ?? 'certify';
@@ -633,6 +654,7 @@ export class BdiOrchestrator implements IDisposable {
         workerId: this._workerId,
         diagnosticsProvider: options.diagnosticsProvider ?? null,
         symbolProvider: options.symbolProvider ?? null,
+        getRedactionSecrets: options.getRedactionSecrets,
       });
 
     this.checkpointService =
@@ -1068,6 +1090,7 @@ export class BdiOrchestrator implements IDisposable {
         } catch {
           // Offline resilient
         }
+        await this._hydrateLocalResinIntoLedger();
         hydratedTokens.push(mention.token);
         if (emitCards) {
           this._appendStepCard({
@@ -1191,6 +1214,9 @@ export class BdiOrchestrator implements IDisposable {
     this._activeCertifyJobId = null;
     this._lastError = null;
     this._rejectionFeedback = null;
+    this._consecutiveRejectionCount = 0;
+    this._consecutiveRejectionSummaries = [];
+    this._preserveSymbolicRevisePolicyForNextStep = false;
     this.toolRegistry.clearVirtualBuffers();
 
     const lease = this._jobCoordinator?.acquire(this._instanceId) ?? null;
@@ -1206,6 +1232,12 @@ export class BdiOrchestrator implements IDisposable {
         return this.getSnapshot();
       }
       this.ledger.hydrateCertifiedU(invList.invariants);
+
+      // Fix 1C: Hydrate local `.kytin/invariants.resin` and resolved `@kytin/*` packs into Certified U.
+      const localResinInvariants = await this._hydrateLocalResinIntoLedger();
+      if (runController.signal.aborted) {
+        return this.getSnapshot();
+      }
 
       await this._preHydrateContextMentions(goal, runController.signal);
       if (runController.signal.aborted) {
@@ -1229,6 +1261,11 @@ export class BdiOrchestrator implements IDisposable {
       }
 
       const compiledInvariants: InvariantItem[] = [...invList.invariants];
+      for (const localInv of localResinInvariants) {
+        if (!compiledInvariants.some((i) => i.invariant_id === localInv.invariant_id)) {
+          compiledInvariants.push(localInv);
+        }
+      }
       if (lockResp.committed && lockResp.invariant && lockResp.receipt) {
         this.ledger.commitCertifiedInvariant(lockResp.invariant, lockResp.receipt);
         if (!compiledInvariants.some((i) => i.invariant_id === lockResp.invariant!.invariant_id)) {
@@ -1352,10 +1389,21 @@ export class BdiOrchestrator implements IDisposable {
       ? 'COURAGE_PIVOT'
       : desire.activeState;
 
+    const preserveSymbolicRevise =
+      this._preserveSymbolicRevisePolicyForNextStep &&
+      !evalResp.courage_pivot_triggered &&
+      evalResp.recommended_policy !== 'COURAGE_PIVOT' &&
+      evalResp.recommended_policy !== 'DEFER_REM';
+    this._preserveSymbolicRevisePolicyForNextStep = false;
+
+    const effectivePolicy: PolicyAction = preserveSymbolicRevise
+      ? 'SYMBOLIC_REVISE'
+      : evalResp.recommended_policy;
+
     desire.update({
       activeState: nextFsmState,
       viability,
-      activePolicy: evalResp.recommended_policy,
+      activePolicy: effectivePolicy,
       policyRankings: scoredPolicies,
       policy_ranking: evalResp.policy_ranking,
     });
@@ -1420,6 +1468,286 @@ export class BdiOrchestrator implements IDisposable {
     }
 
     return 'continue';
+  }
+
+  private _extractRecoverableRejection(
+    err: unknown,
+    toolName: BdiToolName | string,
+  ): {
+    readonly kind: 'policy_denied' | 'tool_argument' | 'resin_predicate' | 'diagnostic_lock';
+    readonly coreHash: string;
+    readonly title: string;
+    readonly detail: string;
+    readonly feedback: string;
+    readonly filePath: string | null;
+    readonly unsatCore: readonly string[];
+    readonly recordDiagnosticsObservation: boolean;
+    readonly metadata: Readonly<Record<string, unknown>>;
+  } | null {
+    // Hard faults MUST terminate immediately and never be retried in-loop.
+    if (
+      isAbortError(err) ||
+      err instanceof WorkspaceConfinementError ||
+      err instanceof ShellWriteGateBypassError ||
+      err instanceof AirGapEgressBlockedError ||
+      err instanceof SecretVaultUnavailableError ||
+      err instanceof InvalidBYOKKeyError
+    ) {
+      return null;
+    }
+
+    if (err instanceof PolicyToolDeniedError) {
+      const reviseTools = POLICY_ALLOWED_TOOLS['SYMBOLIC_REVISE'] ?? [];
+      const coreHash = `policy_tool_denied:${err.activePolicy}:${err.requestedTool}`;
+      const detail = `${err.message} Allowed under ${err.activePolicy}: [${err.allowedTools.join(', ')}].`;
+      return {
+        kind: 'policy_denied',
+        coreHash,
+        title: `Policy Denied: ${err.requestedTool}`,
+        detail,
+        feedback: `${detail} Transitioned to SYMBOLIC_REVISE; use an allowed tool from [${reviseTools.join(', ')}].`,
+        filePath: null,
+        unsatCore: [coreHash],
+        recordDiagnosticsObservation: false,
+        metadata: {
+          rejectionKind: 'policy_denied',
+          activePolicy: err.activePolicy,
+          requestedTool: err.requestedTool,
+        },
+      };
+    }
+
+    if (err instanceof ToolArgumentError) {
+      const coreHash = `tool_arg_invalid:${err.toolName}:${sha256Hex(err.message).slice(0, 12)}`;
+      return {
+        kind: 'tool_argument',
+        coreHash,
+        title: `Invalid Arguments: ${err.toolName}`,
+        detail: err.message,
+        feedback: `Malformed arguments for "${err.toolName}": ${err.message} Supply valid arguments before resubmitting.`,
+        filePath: null,
+        unsatCore: [coreHash],
+        recordDiagnosticsObservation: false,
+        metadata: {
+          rejectionKind: 'tool_argument',
+          toolName: err.toolName,
+        },
+      };
+    }
+
+    if (err instanceof WriteGateResinPredicateError) {
+      const coreHash = `resin_predicate:${err.invariantId}:${err.filePath}`;
+      const detail = `Pre-apply hard .resin invariant violation [${err.invariantId}] at ${err.filePath}:${err.line}: ${err.detail}`;
+      return {
+        kind: 'resin_predicate',
+        coreHash,
+        title: `Blocked by .resin rule [${err.invariantId}]`,
+        detail,
+        feedback: `${detail}. Fix the rule violation at ${err.filePath}:${err.line} before resubmitting.`,
+        filePath: err.filePath,
+        unsatCore: [err.invariantId, coreHash],
+        recordDiagnosticsObservation: true,
+        metadata: {
+          preApplyGateBlocked: true,
+          rejectionKind: 'resin_predicate',
+          code: err.code,
+          invariantId: err.invariantId,
+          filePath: err.filePath,
+          line: err.line,
+          detail: err.detail,
+        },
+      };
+    }
+
+    if (err instanceof WriteGateDiagnosticLockError) {
+      const firstErr = err.newErrors[0];
+      const errSig = firstErr
+        ? firstErr.code
+          ? String(firstErr.code)
+          : sha256Hex(firstErr.message).slice(0, 12)
+        : 'diagnostic';
+      const filePath = firstErr?.filePath ?? 'workspace';
+      const coreHash = `diagnostic_lock:${errSig}:${filePath}`;
+      const formattedErrors = err.newErrors
+        .map((e) => `${e.filePath}:${e.line}:${e.column} ${e.message}`)
+        .join('; ');
+      const detail = `Pre-apply diagnostic lock detected ${err.newErrors.length} new error(s): ${formattedErrors}`;
+      return {
+        kind: 'diagnostic_lock',
+        coreHash,
+        title: 'Blocked by Pre-Apply Diagnostic Gate',
+        detail,
+        feedback: `${detail}. Fix all introduced compiler/LSP errors before resubmitting.`,
+        filePath: firstErr?.filePath ?? null,
+        unsatCore: [coreHash],
+        recordDiagnosticsObservation: true,
+        metadata: {
+          preApplyGateBlocked: true,
+          rejectionKind: 'diagnostic_lock',
+          code: err.code,
+          errorCount: err.newErrors.length,
+          newErrors: err.newErrors,
+        },
+      };
+    }
+
+    // Any other error (transport, sidecar crash, filesystem fault) is unrecoverable.
+    void toolName;
+    return null;
+  }
+
+  private async _handleRecoverableRejection(params: {
+    readonly err: unknown;
+    readonly desire: DesireFrame;
+    readonly hypothesis: HypothesisBelief | null;
+    readonly stepIndex: number;
+    readonly toolName: BdiToolName;
+    readonly stepProvider?: ProviderChoice;
+    readonly stepModelId?: string | null;
+  }): Promise<'continue' | 'halted' | null> {
+    const info = this._extractRecoverableRejection(params.err, params.toolName);
+    if (!info) {
+      return null;
+    }
+
+    this._consecutiveRejectionCount += 1;
+    this._consecutiveRejectionSummaries.push(info.detail);
+    this._whyDepth = Math.min(MAX_WHY_DEPTH, this._whyDepth + 1);
+
+    if (info.recordDiagnosticsObservation) {
+      this.ledger.recordObservation({
+        tool: 'read_diagnostics',
+        path: info.filePath,
+        summary: info.detail,
+        contentExcerpt: info.detail,
+        metadata: info.metadata,
+      });
+    }
+
+    if (params.hypothesis) {
+      this.ledger.falsifyHypothesis(
+        params.hypothesis.id,
+        info.coreHash,
+        info.detail,
+        info.unsatCore,
+      );
+    }
+
+    this._appendStepCard({
+      stepIndex: params.stepIndex,
+      title: info.title,
+      detail: info.detail,
+      policyBadge: 'SYMBOLIC_REVISE',
+      fsmState: 'FRICTION_WHY',
+      toolName: params.toolName,
+      routedProvider: params.stepProvider,
+      routedModelId: params.stepModelId,
+      whyDepth: Math.max(1, this._whyDepth),
+      status: 'conflict',
+    });
+
+    const coreRepeatCount = this.ledger.getCoreRepeatCount(info.coreHash);
+    if (coreRepeatCount >= REPEATED_CORE_PIVOT_THRESHOLD) {
+      const pivotReason = `REPEATED_CORE_FAILURE:${info.coreHash}`;
+      const query = `Repeated failure (${coreRepeatCount}x) on ${info.coreHash}: ${info.detail}. Supply a boundary fact or pivot strategy to continue.`;
+      this._activeCertifyJobId = null;
+      this._pendingApproval = null;
+      this._pendingPivot = {
+        workspaceId: this._workspaceId,
+        jobId: `local-pivot-${params.desire.desireId}-${params.stepIndex}`,
+        hasServerJob: false,
+        candidate: null,
+        probeRequest: {
+          request_id: `probe-${params.desire.desireId}-${params.stepIndex}`,
+          frame_id: params.desire.desireId,
+          root_cause_id: params.desire.desireId,
+          probe_kind: 'RETRIEVAL_QUERY',
+          query,
+          missing_variables: [],
+          unsat_core: [...info.unsatCore],
+        },
+        couragePivot: {
+          evicted_frame_id: params.desire.desireId,
+          pivoted_frame_id: `${params.desire.desireId}-pivoted`,
+          strategy: 'REPEATED_CORE_PIVOT',
+          impasse_reason: pivotReason,
+          impasse_signature: info.coreHash,
+        },
+        coreHash: info.coreHash,
+        triggerReason: pivotReason,
+        lastSeenSeq: 0,
+      };
+      this._rejectionFeedback = info.feedback;
+      params.desire.update({
+        activeState: 'COURAGE_PIVOT',
+        activePolicy: 'COURAGE_PIVOT',
+      });
+      this._status = 'awaiting_pivot';
+      this._appendStepCard({
+        stepIndex: params.stepIndex,
+        title: `COURAGE_PIVOT (${pivotReason})`,
+        detail: query,
+        policyBadge: 'COURAGE_PIVOT',
+        fsmState: 'COURAGE_PIVOT',
+        status: 'blocked',
+      });
+      this._appendThreadItem({
+        kind: 'courage_pivot',
+        role: 'assistant',
+        mode: 'certify',
+        content: query,
+      });
+      await this._persistSessionSafe();
+      this._emitState();
+      await this._triggerIdleSleepIfPermitted('paused');
+      return 'halted';
+    }
+
+    if (this._consecutiveRejectionCount >= this._maxConsecutiveRejections) {
+      const summary = `BDI loop halted after reaching maxConsecutiveRejections (${this._consecutiveRejectionCount}/${this._maxConsecutiveRejections}): ${this._consecutiveRejectionSummaries.join(' | ')}`;
+      this._activeCertifyJobId = null;
+      this._pendingApproval = null;
+      this._rejectionFeedback = info.feedback;
+      this._lastError = summary;
+      params.desire.update({
+        activeState: 'FRICTION_WHY',
+        activePolicy: 'SYMBOLIC_REVISE',
+      });
+      this._status = 'faulted';
+      this._appendStepCard({
+        stepIndex: params.stepIndex,
+        title: `Halted (${this._consecutiveRejectionCount}/${this._maxConsecutiveRejections} consecutive rejections)`,
+        detail: summary,
+        policyBadge: 'SYMBOLIC_REVISE',
+        fsmState: 'FRICTION_WHY',
+        status: 'blocked',
+      });
+      this._appendThreadItem({
+        kind: 'assistant_markdown',
+        role: 'assistant',
+        mode: 'certify',
+        content: summary,
+      });
+      await this._persistSessionSafe();
+      this._emitState();
+      await this._triggerIdleSleepIfPermitted('stopped');
+      return 'halted';
+    }
+
+    this._rejectionFeedback = info.feedback;
+    params.desire.update({
+      activePolicy: 'SYMBOLIC_REVISE',
+      activeState: 'FRICTION_WHY',
+    });
+    this._preserveSymbolicRevisePolicyForNextStep = true;
+    await this._persistSessionSafe();
+    this._emitState();
+    return 'continue';
+  }
+
+  private _resetConsecutiveRejections(): void {
+    this._consecutiveRejectionCount = 0;
+    this._consecutiveRejectionSummaries = [];
   }
 
   private async _runAutonomousLoop(runController: AbortController): Promise<void> {
@@ -1607,25 +1935,42 @@ export class BdiOrchestrator implements IDisposable {
           signal: runController.signal,
         });
       } catch (err) {
-        if (!isAbortError(err)) {
-          const errMsg = err instanceof Error ? err.message : String(err);
-          this.ledger.falsifyHypothesis(
-            hypothesis.id,
-            `policy_or_gate_denied:${proposal.toolCall.name}`,
-            errMsg,
-          );
-          this._appendStepCard({
-            stepIndex: currentStepNumber,
-            title: `Blocked ${proposal.toolCall.name}`,
-            detail: errMsg,
-            policyBadge: activePolicy,
-            fsmState: desire.activeState,
-            toolName: proposal.toolCall.name,
-            routedProvider: stepProvider,
-            routedModelId: stepModelId,
-            status: 'blocked',
-          });
+        if (isAbortError(err) || runController.signal.aborted || (this._status as BdiOrchestratorStatus) === 'stopped') {
+          throw err;
         }
+        const recovery = await this._handleRecoverableRejection({
+          err,
+          desire,
+          hypothesis,
+          stepIndex: currentStepNumber,
+          toolName: proposal.toolCall.name,
+          stepProvider,
+          stepModelId,
+        });
+        if (recovery === 'continue') {
+          continue;
+        }
+        if (recovery === 'halted') {
+          return;
+        }
+
+        const errMsg = err instanceof Error ? err.message : String(err);
+        this.ledger.falsifyHypothesis(
+          hypothesis.id,
+          `policy_or_gate_denied:${proposal.toolCall.name}`,
+          errMsg,
+        );
+        this._appendStepCard({
+          stepIndex: currentStepNumber,
+          title: `Blocked ${proposal.toolCall.name}`,
+          detail: errMsg,
+          policyBadge: activePolicy,
+          fsmState: desire.activeState,
+          toolName: proposal.toolCall.name,
+          routedProvider: stepProvider,
+          routedModelId: stepModelId,
+          status: 'blocked',
+        });
         throw err;
       }
 
@@ -1670,6 +2015,7 @@ export class BdiOrchestrator implements IDisposable {
       }
 
       if (dispatchResult.kind === 'read_file') {
+        this._resetConsecutiveRejections();
         this._appendStepCard({
           stepIndex: currentStepNumber,
           title: `Read ${dispatchResult.path}`,
@@ -1687,6 +2033,7 @@ export class BdiOrchestrator implements IDisposable {
       }
 
       if (dispatchResult.kind === 'list_dir') {
+        this._resetConsecutiveRejections();
         this._appendStepCard({
           stepIndex: currentStepNumber,
           title: `Listed ${dispatchResult.path}`,
@@ -1704,6 +2051,7 @@ export class BdiOrchestrator implements IDisposable {
       }
 
       if (dispatchResult.kind === 'grep_search') {
+        this._resetConsecutiveRejections();
         this._appendStepCard({
           stepIndex: currentStepNumber,
           title: `Searched "${dispatchResult.query}"`,
@@ -1721,6 +2069,9 @@ export class BdiOrchestrator implements IDisposable {
       }
 
       if (dispatchResult.kind === 'read_diagnostics') {
+        if (dispatchResult.errorCount === 0) {
+          this._resetConsecutiveRejections();
+        }
         this._appendStepCard({
           stepIndex: currentStepNumber,
           title: 'Read workspace diagnostics',
@@ -1738,6 +2089,7 @@ export class BdiOrchestrator implements IDisposable {
       }
 
       if (dispatchResult.kind === 'find_symbols') {
+        this._resetConsecutiveRejections();
         this._appendStepCard({
           stepIndex: currentStepNumber,
           title: `Found symbols "${dispatchResult.query}"`,
@@ -1755,7 +2107,9 @@ export class BdiOrchestrator implements IDisposable {
       }
 
       if (dispatchResult.kind === 'run_terminal') {
-        if (dispatchResult.shellResult.exitCode !== 0) {
+        if (dispatchResult.shellResult.exitCode === 0) {
+          this._resetConsecutiveRejections();
+        } else {
           this.ledger.falsifyHypothesis(
             hypothesis.id,
             `natural_exposure:${sha256Hex(dispatchResult.shellResult.command).slice(0, 12)}`,
@@ -2245,6 +2599,7 @@ export class BdiOrchestrator implements IDisposable {
       };
 
       if (desire.autonomyMode === 'manual') {
+        this._resetConsecutiveRejections();
         this._pendingApproval = pending;
         this._status = 'awaiting_approval';
         this._appendThreadItem({
@@ -2263,7 +2618,9 @@ export class BdiOrchestrator implements IDisposable {
       try {
         await this._finalizeReceiptApprovalAndCommit(pending, {
           developerId: 'bdi_auto_certified',
+          deferRecoveryToCaller: true,
         });
+        this._resetConsecutiveRejections();
         return;
       } catch (err) {
         if (
@@ -2272,8 +2629,13 @@ export class BdiOrchestrator implements IDisposable {
         ) {
           this._activeCertifyJobId = null;
           this._pendingApproval = null;
-          await this._persistSessionSafe();
-          this._emitState();
+          await this._handleRecoverableRejection({
+            err,
+            desire,
+            hypothesis,
+            stepIndex,
+            toolName: 'apply_certified_patch',
+          });
           return;
         }
         throw err;
@@ -2293,7 +2655,7 @@ export class BdiOrchestrator implements IDisposable {
 
   private async _finalizeReceiptApprovalAndCommit(
     pending: PendingReceiptApprovalState,
-    options: { developerId?: string; note?: string } = {},
+    options: { developerId?: string; note?: string; deferRecoveryToCaller?: boolean } = {},
   ): Promise<{
     approval: ApproveJobResponse;
     signedReceipt: WriteGateReceipt;
@@ -2356,8 +2718,9 @@ export class BdiOrchestrator implements IDisposable {
         });
       } catch (err) {
         if (
-          err instanceof WriteGateDiagnosticLockError ||
-          err instanceof WriteGateResinPredicateError
+          !options.deferRecoveryToCaller &&
+          (err instanceof WriteGateDiagnosticLockError ||
+            err instanceof WriteGateResinPredicateError)
         ) {
           const detailText =
             err instanceof WriteGateResinPredicateError
@@ -2368,6 +2731,7 @@ export class BdiOrchestrator implements IDisposable {
           this.ledger.recordObservation({
             tool: 'read_diagnostics',
             summary: detailText,
+            contentExcerpt: detailText,
             metadata: {
               preApplyGateBlocked: true,
               code: err.code,
@@ -2387,7 +2751,7 @@ export class BdiOrchestrator implements IDisposable {
             this.ledger.falsifyHypothesis(
               pending.hypothesisId,
               err instanceof WriteGateResinPredicateError
-                ? `resin_predicate:${err.invariantId}:${err.filePath}:${err.line}`
+                ? `resin_predicate:${err.invariantId}:${err.filePath}`
                 : `diagnostic_lock:${sha256Hex(detailText).slice(0, 12)}`,
               detailText,
             );
@@ -2609,6 +2973,7 @@ export class BdiOrchestrator implements IDisposable {
 
     this._pendingPivot = null;
     this._whyDepth = 0;
+    this._resetConsecutiveRejections();
 
     const runController = new AbortController();
     this._abortController = runController;
@@ -3226,6 +3591,32 @@ export class BdiOrchestrator implements IDisposable {
     }
   }
 
+  private _summarizeResinFormalRepr(block: ResinInvariantBlock): string | null {
+    if (block.expr) {
+      return block.expr;
+    }
+    const parts: string[] = [];
+    if (block.forbidSecretLiteral) {
+      parts.push('forbid_secret_literal: true');
+    }
+    if (block.forbidLayerImports.length > 0) {
+      parts.push(`forbid_layer_import: [${block.forbidLayerImports.join(', ')}]`);
+    }
+    if (block.maxLines !== null) {
+      parts.push(`max_lines: ${block.maxLines}`);
+    }
+    if (block.forbidImports.length > 0) {
+      parts.push(`forbid_import: [${block.forbidImports.join(', ')}]`);
+    }
+    if (block.forbidPatterns.length > 0) {
+      parts.push(`forbid_pattern: [${block.forbidPatterns.join(', ')}]`);
+    }
+    if (block.requirePatterns.length > 0) {
+      parts.push(`require_pattern: [${block.requirePatterns.join(', ')}]`);
+    }
+    return parts.length > 0 ? parts.join('; ') : null;
+  }
+
   private async _loadLocalResinInvariantsForPlan(): Promise<InvariantItem[]> {
     try {
       const resinPath = await resolveWorkspacePathWithFs(
@@ -3238,14 +3629,14 @@ export class BdiOrchestrator implements IDisposable {
         return [];
       }
       const raw = await this._fs.readFile(resinPath);
-      const parsed = parseResinFile(raw);
+      const parsed = parseResinFile(raw, { expandIncludes: true });
       return parsed.blocks
         .filter((b) => !b.deprecated)
         .map((b) => ({
           invariant_id: b.id,
-          root_cause_id: `resin:${b.id}`,
+          root_cause_id: b.fromInclude ? `resin:${b.fromInclude}:${b.id}` : `resin:${b.id}`,
           statement: b.rule,
-          formal_repr: b.expr,
+          formal_repr: this._summarizeResinFormalRepr(b),
           falsifiable: true,
           superseded_by: null,
           created_at: new Date().toISOString(),
@@ -3253,6 +3644,19 @@ export class BdiOrchestrator implements IDisposable {
     } catch {
       return [];
     }
+  }
+
+  private async _hydrateLocalResinIntoLedger(): Promise<InvariantItem[]> {
+    const localItems = await this._loadLocalResinInvariantsForPlan();
+    if (localItems.length === 0) {
+      return [];
+    }
+    const existingIds = new Set(this.ledger.certifiedU.map((inv) => inv.invariant_id));
+    const freshLocal = localItems.filter((item) => !existingIds.has(item.invariant_id));
+    if (freshLocal.length > 0) {
+      this.ledger.hydrateCertifiedU(freshLocal);
+    }
+    return localItems;
   }
 
   private async _evaluatePlanInvariantCrossCheck(
@@ -3541,6 +3945,9 @@ export class BdiOrchestrator implements IDisposable {
     this._lastReceiptFilePath = null;
     this._lastError = null;
     this._rejectionFeedback = null;
+    this._consecutiveRejectionCount = 0;
+    this._consecutiveRejectionSummaries = [];
+    this._preserveSymbolicRevisePolicyForNextStep = false;
     this._activeCertifyJobId = null;
 
     this.ledger.restoreFromSnapshot({
@@ -3556,6 +3963,7 @@ export class BdiOrchestrator implements IDisposable {
     } catch {
       // Offline resilient
     }
+    await this._hydrateLocalResinIntoLedger();
 
     this._sessionSummaries = await this.sessionStore.listSessions(this._workspaceRootPath);
     this._emitState();

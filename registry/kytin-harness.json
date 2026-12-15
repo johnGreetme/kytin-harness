@@ -1,7 +1,7 @@
 {
   "id": "kytin-harness",
   "name": "Kytin Harness",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "slogan": "Proof before disk.",
   "subheading": "Deterministic verification for AI coding agents—in any editor.",
   "description": "Proof before disk. Deterministic verification for AI coding agents—in any editor.",
@@ -11,7 +11,7 @@
   "protocolVersion": 1,
   "distribution": {
     "npx": {
-      "package": "@kytin/cli@0.2.0",
+      "package": "@kytin/cli@0.2.1",
       "args": ["acp"]
     },
     "binary": {

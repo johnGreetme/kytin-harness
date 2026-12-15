@@ -36,6 +36,7 @@ import {
   assertOutboundUrlAllowed,
 } from '../security/airGapGuard.js';
 import { KytinSecretVault, redactSecretValue } from '../security/secretVault.js';
+import { DEFAULT_OBSERVATION_EXCERPT_TOTAL_BUDGET_CHARS } from './bdiLedger.js';
 
 export class ProposerRelayError extends Error {
   public readonly statusCode?: number;
@@ -119,6 +120,7 @@ const SYSTEM_PROMPT = [
   'Every claim you propose is recorded strictly as an untrusted HYPOTHESIS and audited by kytin-certifier (Z3 + CBF + Sandbox).',
   'Never repeat any UNSAT core hash listed in falsifiedCoreHashes.',
   'Select ONLY a tool listed in allowedTools for the current G(pi) activePolicy.',
+  'Use fresh contentExcerpt snippets in recentObservations (read_file lines, grep matches, directory listings, and terminal stderr/stdout) to ground every patch.',
   'For draft_patch, pass either single-file {"path":"rel/path","content":"..."} or multi-file {"operations":[{"op":"create|modify|rename|delete","path":"...","newPath":"...","content":"..."}]}.',
   'Respond with a single JSON object matching this exact schema:',
   '{"hypothesis":{"claim":"string","rationale":"string"},"toolCall":{"name":"read_file|list_dir|grep_search|run_terminal|read_diagnostics|find_symbols|draft_patch|apply_certified_patch","args":{}}}',
@@ -142,16 +144,61 @@ const CHAT_PLAN_SYSTEM_PROMPT = [
   'Optionally append a ```kytin-plan-meta JSON block at the end: {"title":"...","affectedPaths":["..."],"potentialRuleConflicts":["..."]}.',
 ].join('\n');
 
-function buildUserPromptPayload(request: ProposerStepRequest): string {
+export function buildUserPromptPayload(
+  request: ProposerStepRequest,
+  secretsToScrub: readonly (string | null | undefined)[] = [],
+  maxTotalExcerptChars = DEFAULT_OBSERVATION_EXCERPT_TOTAL_BUDGET_CHARS,
+): string {
+  const scrub = (value: string): string => redactSecretValue(value, ...secretsToScrub);
+
+  let remainingExcerptBudget = Math.max(0, maxTotalExcerptChars);
+  const sanitizedObservations = request.recentObservations.map((obs) => {
+    const base = {
+      id: obs.id,
+      tool: obs.tool,
+      summary: scrub(obs.summary),
+      ...(obs.path !== undefined ? { path: obs.path } : {}),
+      ...(obs.sha256 !== undefined ? { sha256: obs.sha256 } : {}),
+      ...(obs.status !== undefined ? { status: obs.status } : {}),
+    };
+
+    if (
+      obs.status === 'STALE' ||
+      typeof obs.contentExcerpt !== 'string' ||
+      obs.contentExcerpt.trim().length === 0 ||
+      remainingExcerptBudget <= 0
+    ) {
+      return base;
+    }
+
+    const scrubbedExcerpt = scrub(obs.contentExcerpt);
+    if (scrubbedExcerpt.length <= remainingExcerptBudget) {
+      remainingExcerptBudget -= scrubbedExcerpt.length;
+      return { ...base, contentExcerpt: scrubbedExcerpt };
+    }
+
+    if (remainingExcerptBudget >= 200) {
+      const marker = '\n... [truncated to fit observation budget]';
+      const room = Math.max(64, remainingExcerptBudget - marker.length);
+      remainingExcerptBudget = 0;
+      return {
+        ...base,
+        contentExcerpt: `${scrubbedExcerpt.slice(0, room)}${marker}`,
+      };
+    }
+
+    return base;
+  });
+
   return JSON.stringify({
-    desire: request.desire,
+    desire: scrub(request.desire),
     activePolicy: request.activePolicy,
     allowedTools: request.allowedTools,
-    beliefSummary: request.beliefSummary,
-    recentObservations: request.recentObservations,
+    beliefSummary: request.beliefSummary.map((line) => scrub(line)),
+    recentObservations: sanitizedObservations,
     falsifiedCoreHashes: request.falsifiedCoreHashes,
     stepIndex: request.stepIndex ?? 0,
-    rejectionFeedback: request.rejectionFeedback ?? null,
+    rejectionFeedback: request.rejectionFeedback ? scrub(request.rejectionFeedback) : null,
   });
 }
 
@@ -1168,13 +1215,38 @@ export class ProposerRelay {
     return parseProposerStepOutput(accumulatedSafeText, ctx.apiKey);
   }
 
+  private _collectRedactionSecrets(activeApiKey?: string): string[] {
+    const out = new Set<string>();
+    if (activeApiKey && activeApiKey.trim()) {
+      out.add(activeApiKey.trim());
+    }
+    try {
+      for (const status of this._vault.listProviderStatuses()) {
+        if (!status.configured) {
+          continue;
+        }
+        try {
+          const val = this._vault.resolveProviderKey(status.provider);
+          if (val && val.trim()) {
+            out.add(val.trim());
+          }
+        } catch {
+          // Ignore individual unreadable entries
+        }
+      }
+    } catch {
+      // Ignore vault unavailable errors
+    }
+    return Array.from(out);
+  }
+
   private _buildProviderHttpCall(
     request: ProposerStepRequest,
     modelId: string,
     apiKey?: string,
     streaming = false,
   ): { url: string; headers: Record<string, string>; body: string } {
-    const userPayload = buildUserPromptPayload(request);
+    const userPayload = buildUserPromptPayload(request, this._collectRedactionSecrets(apiKey));
     const acceptHeader = streaming ? 'text/event-stream, application/json' : 'application/json';
 
     if (request.provider === 'gemini') {

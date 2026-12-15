@@ -1,6 +1,6 @@
 {
   "name": "@kytin/core",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Headless Sovereign Verification Runtime for Kytin Harness — Proof before disk.",
   "license": "MIT",
   "type": "module",

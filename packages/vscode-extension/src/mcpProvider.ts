@@ -54,7 +54,7 @@ export function buildKytinMcpStdioDescriptor(options: {
       command: options.nodeExecPath ?? process.execPath,
       args: [bundledCliPath, 'mcp', '--transport', 'stdio', ...wsArgs],
       env,
-      version: '0.2.0',
+      version: '0.2.1',
     };
   }
 
@@ -63,7 +63,7 @@ export function buildKytinMcpStdioDescriptor(options: {
     command: 'npx',
     args: ['--yes', '@kytin/cli', 'mcp', '--transport', 'stdio', ...wsArgs],
     env,
-    version: '0.2.0',
+    version: '0.2.1',
   };
 }
 

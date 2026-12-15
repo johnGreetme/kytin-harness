@@ -2,6 +2,14 @@
 
 All notable changes to the **Kytin Harness** extension are documented in this file.
 
+## [0.2.1] - 2026-12-15
+
+### Fixed
+
+- **Bounded, Secret-Scrubbed Observation Excerpts for BDI Proposer:** `read_file`, `grep_search`, `list_dir`, `run_terminal` (tail-prioritized failing `stderr` + `stdout`), `read_diagnostics`, and `find_symbols` now attach bounded, `redactSecretValue`-scrubbed `contentExcerpt` payloads into `BeliefLedger.getRecentObservationDigests()` within a deterministic total character budget (`12,000` chars) and forward them in `ProposerRelay.buildUserPromptPayload()`. Older file excerpts are automatically evicted whenever a file's SHA-256 changes.
+- **In-Loop BDI Self-Correction with Hard Pivot & Retry Caps:** Recoverable rejections (`PolicyToolDeniedError`, `ToolArgumentError`, `WriteGateResinPredicateError`, and `WriteGateDiagnosticLockError`) now feed exact rule/diagnostic/`file:line` feedback into `_rejectionFeedback`, transition to `SYMBOLIC_REVISE` / `FRICTION_WHY`, and continue inside `_runAutonomousLoop()` instead of faulting immediately. Repeated identical `(rule/error, file)` cores trigger `COURAGE_PIVOT` at `repeated_core_count >= 2`, a configurable `maxConsecutiveRejections = 3` guard halts stuck loops cleanly, and hard faults (abort, workspace escapes, governance-path tampering, Tier-3 forbidden shell commands, transport/sidecar crashes) continue to terminate immediately.
+- **Fast-Fail Local `.resin` Hydration Before Z3:** `BdiOrchestrator.startDesire()` now hydrates local `.kytin/invariants.resin` and expanded `@kytin/*` policy packs directly into `BeliefLedger` (`Certified U`), and `ToolRegistry.draft_patch` runs local structural `.resin` evaluation before invoking `certifyJob` / Z3 so rule violations self-correct immediately without a solver round-trip.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

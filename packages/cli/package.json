@@ -1,6 +1,6 @@
 {
   "name": "@kytin/cli",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Proof before disk. Deterministic verification for AI coding agents—in any editor.",
   "license": "MIT",
   "type": "module",
@@ -35,9 +35,9 @@
     "dist"
   ],
   "dependencies": {
-    "@kytin/acp-agent": "0.2.0",
-    "@kytin/core": "0.2.0",
-    "@kytin/mcp-server": "0.2.0"
+    "@kytin/acp-agent": "0.2.1",
+    "@kytin/core": "0.2.1",
+    "@kytin/mcp-server": "0.2.1"
   },
   "scripts": {
     "build": "tsc -p ../core/tsconfig.json && tsc -p ../mcp-server/tsconfig.json && tsc -p ../acp-agent/tsconfig.json && tsc -p tsconfig.json",
