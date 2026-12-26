@@ -202,8 +202,8 @@ export function mountSettingsDom(
         {
           label: 'Plain English vs Technical Telemetry',
           plainText:
-            'Keep the interface in calm plain English by default, or show raw safety-margin numbers alongside status labels.',
-          technicalNote: KYTIN_PLAIN_GLOSSARY.viability.technicalNote,
+            'Keep the interface in calm plain English by default, or show CBF safety-margin V(s), tension D(c), and deterministic policy controller G(pi) numbers alongside status labels.',
+          technicalNote: `${KYTIN_PLAIN_GLOSSARY.viability.technicalNote} ${KYTIN_PLAIN_GLOSSARY.policy.technicalNote}`,
         },
         techChk,
       ),

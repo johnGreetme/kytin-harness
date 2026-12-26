@@ -2,6 +2,15 @@
 
 All notable changes to the **Kytin Harness** extension are documented in this file.
 
+## [0.3.1] - 2026-12-23
+
+### Security & Architecture
+
+- **Unified Self-Tampering Governance Guard (`governanceGuard.ts`):** Closed governance self-tampering paths across `WriteGateInterceptor` (`WriteGateGovernanceLockError`), `kytin_certify_patch`, `kytin_apply_certified_manifest`, `kytin_guarded_shell`, `kytin_rules_lock` (strictly non-destructive + explicit human MCP elicitation confirmation), and `PreToolUse` hooks while preserving zero `node:crypto` on the ~63 ms `kytin hook-eval` hot path.
+- **Keychain & `vscode.SecretStorage` Master-Key Custody:** Replaced plaintext `~/.kytin/vault.master.key` custody with `IKytinMasterKeyStore` (`SecretStorageMasterKeyStore` in VS Code / Open VSX and stdin-only `OsKeychainMasterKeyStore` on macOS `/usr/bin/security -i`, Linux `secret-tool`, and Windows PowerShell DPAPI), fail-closed headless mode (`KYTIN_VAULT_MASTER_KEY`), and verified one-time migration + unlinking of legacy keyfiles.
+- **Nuitka `--standalone` Sidecar Packaging (`engine-v0.3.3`):** Eliminated `--onefile` per-launch archive extraction overhead on macOS/Linux/Windows by bundling and discovering `--standalone` `kytin-certifier` directory bundles with nested `.dylib`/`.so`-first codesigning.
+- **Fail-Closed Grounded `.resin` `expr` & Honest CBF Policy Controller Framing:** Removed `provider: 'mock'` natural-language-to-SMT autoformalization, restricted `.resin` `expr` and Z3 evaluation strictly to grounded typed variables (`RESIN_UNGROUNDED_EXPR`), and documented `G(pi)` accurately as a **CBF-constrained deterministic policy controller**.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

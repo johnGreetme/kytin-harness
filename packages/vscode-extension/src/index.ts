@@ -14,6 +14,9 @@ import {
   KytinExtensionController,
 } from './extensionController.js';
 import {
+  SecretStorageMasterKeyStore,
+} from './secretStorageKeyStore.js';
+import {
   computeResinEditorDiagnostics,
 } from './lspDiagnosticBridge.js';
 import {
@@ -42,6 +45,7 @@ import {
 export * from './extensionController.js';
 export * from './lspDiagnosticBridge.js';
 export * from './mcpProvider.js';
+export * from './secretStorageKeyStore.js';
 export * from './statusBar.js';
 export * from './views/domTypes.js';
 export * from './views/onboardingWebview.js';
@@ -90,11 +94,23 @@ function resolveWritableWorkspaceFolder(vscode: typeof vscodeTypes): string {
 export async function activate(context: vscodeTypes.ExtensionContext): Promise<void> {
   const vscode = loadVsCodeApi();
   const workspaceFolder = resolveWritableWorkspaceFolder(vscode);
+  const kytinHome = process.env['KYTIN_HOME']?.trim() || path.join(os.homedir(), '.kytin');
+  const vaultPath = path.join(kytinHome, 'vault.enc.json');
+  const legacyMasterKeyPath = path.join(kytinHome, 'vault.master.key');
+  const masterKeyStore = context.secrets
+    ? await SecretStorageMasterKeyStore.initialize(context.secrets, {
+        legacyMasterKeyPath,
+        vaultStoragePath: vaultPath,
+      })
+    : undefined;
 
   const controller = new KytinExtensionController({
     workspaceRoot: workspaceFolder,
     extensionPath: context.extensionPath,
     globalState: context.globalState,
+    vaultPath,
+    masterKeyPath: legacyMasterKeyPath,
+    ...(masterKeyStore ? { masterKeyStore } : {}),
     onClipboardWrite: async (text) => {
       await vscode.env.clipboard.writeText(text);
     },

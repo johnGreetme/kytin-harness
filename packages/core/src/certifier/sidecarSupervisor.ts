@@ -153,9 +153,15 @@ function resolveSiblingBundledResourcesPath(fsHook: SidecarFsProbeHook = fs): st
   try {
     const currentFile = fileURLToPath(import.meta.url);
     const candidate = path.resolve(path.dirname(currentFile), '..', 'resources');
-    const binCheckPosix = path.join(candidate, 'kytin-certifier', 'bin', 'kytin-certifier');
-    const binCheckWin = path.join(candidate, 'kytin-certifier', 'bin', 'kytin-certifier.exe');
-    for (const binPath of [binCheckPosix, binCheckWin]) {
+    const candidateBins = [
+      path.join(candidate, 'kytin-certifier', 'kytin-certifier'),
+      path.join(candidate, 'kytin-certifier', 'kytin-certifier.exe'),
+      path.join(candidate, 'kytin-certifier', 'kytin-certifier.dist', 'kytin-certifier'),
+      path.join(candidate, 'kytin-certifier', 'kytin-certifier.dist', 'kytin-certifier.exe'),
+      path.join(candidate, 'kytin-certifier', 'bin', 'kytin-certifier'),
+      path.join(candidate, 'kytin-certifier', 'bin', 'kytin-certifier.exe'),
+    ];
+    for (const binPath of candidateBins) {
       try {
         if (fsHook.statSync(binPath).isFile()) {
           return candidate;
@@ -253,12 +259,13 @@ export function resolveSidecarBinary(hooks: SidecarDiscoveryHooks = {}): Sidecar
     );
   }
 
-  // Tier 3: `bundled` (`<resourcesPath>/kytin-certifier/bin/kytin-certifier(.exe)`)
+  // Tier 3: `bundled` (`<resourcesPath>/kytin-certifier/kytin-certifier(.exe)` `--standalone` + legacy `bin/`)
   if (resolvedPath === null) {
     const bundledCandidates = resourcesPath
       ? [
-          pathImpl.join(resourcesPath, 'kytin-certifier', 'bin', binName),
           pathImpl.join(resourcesPath, 'kytin-certifier', binName),
+          pathImpl.join(resourcesPath, 'kytin-certifier', 'kytin-certifier.dist', binName),
+          pathImpl.join(resourcesPath, 'kytin-certifier', 'bin', binName),
         ]
       : [];
     checkTier(
@@ -269,18 +276,24 @@ export function resolveSidecarBinary(hooks: SidecarDiscoveryHooks = {}): Sidecar
     );
   }
 
-  // Tier 4: `managed` (`~/.kytin/runtime/bin/kytin-certifier` or `%LOCALAPPDATA%\Kytin\runtime\bin\kytin-certifier.exe`)
+  // Tier 4: `managed` (`~/.kytin/runtime/kytin-certifier/kytin-certifier` `--standalone` + legacy `bin/`)
   if (resolvedPath === null) {
-    const managedCandidate = isWin
-      ? pathImpl.join(
-          (env['LOCALAPPDATA'] ?? pathImpl.join(homedir, 'AppData', 'Local')).trim(),
-          'Kytin',
-          'runtime',
-          'bin',
-          binName,
-        )
-      : pathImpl.join(homedir, '.kytin', 'runtime', 'bin', binName);
-    checkTier('managed', 'Managed Kytin Runtime (~/.kytin/runtime)', [managedCandidate], '');
+    const explicitKytinHome = (env['KYTIN_HOME'] ?? '').trim();
+    const managedRuntimeRoot = explicitKytinHome
+      ? pathImpl.join(explicitKytinHome, 'runtime')
+      : isWin
+        ? pathImpl.join(
+            (env['LOCALAPPDATA'] ?? pathImpl.join(homedir, 'AppData', 'Local')).trim(),
+            'Kytin',
+            'runtime',
+          )
+        : pathImpl.join(homedir, '.kytin', 'runtime');
+    const managedCandidates = [
+      pathImpl.join(managedRuntimeRoot, 'kytin-certifier', binName),
+      pathImpl.join(managedRuntimeRoot, 'kytin-certifier.dist', binName),
+      pathImpl.join(managedRuntimeRoot, 'bin', binName),
+    ];
+    checkTier('managed', 'Managed Kytin Runtime (~/.kytin/runtime)', managedCandidates, '');
   }
 
   // Tier 5: `path` (System `PATH`)
@@ -370,7 +383,7 @@ export interface KytinSidecarSupervisorOptions {
   readonly dataRoot?: string;
   /** Global `--sqlite-path` flag (before `serve-api`). */
   readonly sqlitePath?: string;
-  /** Global `--llm-backend` flag (`llama_server` | `vllm` | `gemini` | `claude` | `grok` | `mock`). */
+  /** Global `--llm-backend` flag (`llama_server` | `vllm` | `gemini` | `claude` | `grok`). */
   readonly llmBackend?: ProviderChoice;
   /** Global `--llm-base-url` flag. */
   readonly llmBaseUrl?: string;
@@ -440,7 +453,7 @@ export function buildServeApiCliArgs(
   if (options.sqlitePath) {
     args.push('--sqlite-path', options.sqlitePath);
   }
-  if (options.llmBackend) {
+  if (options.llmBackend && options.llmBackend !== 'deterministic') {
     args.push('--llm-backend', options.llmBackend);
   }
   if (options.llmBaseUrl) {

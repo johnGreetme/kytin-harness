@@ -137,14 +137,14 @@ export async function checkProposerProviderReadiness(params: {
   const env = params.env ?? process.env;
   const cfg = params.routingStore.getConfig();
 
-  if (params.hasInjectedBdiRuntime || params.requestedProvider === 'mock') {
+  if (params.hasInjectedBdiRuntime || params.requestedProvider === 'deterministic') {
     return {
       ready: true,
-      provider: params.requestedProvider ?? 'mock',
-      modelId: params.requestedModelId ?? 'kytin-mock-proposer',
+      provider: params.requestedProvider ?? 'deterministic',
+      modelId: params.requestedModelId ?? 'kytin-deterministic-proposer',
       providerBaseUrl: params.requestedEndpointUrl ?? null,
       customModelId: null,
-      reason: 'Injected or mock BDI proposer runtime active.',
+      reason: 'Injected or deterministic BDI proposer runtime active.',
     };
   }
 
@@ -286,12 +286,12 @@ function createPureNodeFallbackBdiRuntime(params: {
     async health() {
       return {
         status: 'ok',
-        version: '0.3.2-local-resin',
+        version: '0.3.3-local-resin',
         diana_os_core_online: true,
         diana_os_core_status: 'online',
         bwrap_available: false,
         sandbox_backend: 'subprocess_rlimit',
-        supported_backends: ['mock', 'llama_server', 'gemini', 'claude', 'grok', 'vllm'],
+        supported_backends: ['llama_server', 'vllm', 'gemini', 'claude', 'grok'],
         capabilities: ['policy_evaluate', 'explicit_sleep', 'job_cancel'],
       };
     },
@@ -736,7 +736,6 @@ export async function executeScopedBdiFix(
           managedSupervisor = new KytinSidecarSupervisor({
             host: '127.0.0.1',
             port: 0,
-            llmBackend: 'mock',
             skipInitialSleep: true,
             dataRoot: tempDataRoot,
             discoveryHooks: options.discoveryHooks,

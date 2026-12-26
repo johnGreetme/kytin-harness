@@ -482,7 +482,7 @@ export async function runCiGateCommand(
           invariant_id: blk.id,
           rule: serializeResinWireRule(blk),
           commit: true,
-          provider: 'mock',
+          provider: 'deterministic',
         });
       }
 
@@ -514,7 +514,7 @@ export async function runCiGateCommand(
         claims,
         patch: patchPayload,
         custom_margins: vramMargins,
-        provider: 'mock',
+        provider: 'deterministic',
       });
 
       symbolicVerdict = certRes.verdict;

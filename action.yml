@@ -26,11 +26,11 @@ inputs:
   release-tag:
     description: "Kytin Harness release tag providing standalone kytin-cli.mjs + kytin-cli.mjs.sha256."
     required: false
-    default: "v0.3.0"
+    default: "v0.3.1"
   engine-release-tag:
-    description: "Kytin Certifier binary-only release tag providing kytin-certifier-linux-x64.tar.gz + SHA256SUMS.txt."
+    description: "Kytin Certifier Nuitka standalone release tag providing kytin-certifier-<platform>.tar.gz + SHA256SUMS.txt."
     required: false
-    default: "engine-v0.3.2"
+    default: "engine-v0.3.3"
 
 outputs:
   verdict:
@@ -111,10 +111,19 @@ runs:
           echo "::error::SHA-256 mismatch for ${ARCHIVE_NAME} (expected ${EXPECTED_ENG_SHA}, got ${ACTUAL_ENG_SHA})"
           exit 1
         fi
-        tar -xzf "${STAGE_DIR}/${ARCHIVE_NAME}" -C "${STAGE_DIR}/bin"
-        ENGINE_BIN="$(find "${STAGE_DIR}/bin" -type f -name 'kytin-certifier' | head -n 1)"
+        mkdir -p "${STAGE_DIR}/standalone"
+        tar -xzf "${STAGE_DIR}/${ARCHIVE_NAME}" -C "${STAGE_DIR}/standalone"
+        if find "${STAGE_DIR}/standalone" -type f \( -name "*.py" -o -name "*.pyc" -o -name "*.wasm" \) | grep -q .; then
+          echo "::error::Forbidden .py, .pyc, or .wasm artifact found in unpacked ${ARCHIVE_NAME}"
+          exit 1
+        fi
+        ENGINE_BIN="$(find "${STAGE_DIR}/standalone" -type f -name 'kytin-certifier' | head -n 1)"
+        if [ -z "${ENGINE_BIN}" ]; then
+          echo "::error::Compiled kytin-certifier executable missing in ${ARCHIVE_NAME}"
+          exit 1
+        fi
         chmod 755 "${ENGINE_BIN}"
-        echo "Verified kytin-certifier binary (${ACTUAL_ENG_SHA})"
+        echo "Verified kytin-certifier standalone bundle (${ACTUAL_ENG_SHA})"
 
         echo "cli_bundle=${CLI_BUNDLE}" >> "${GITHUB_OUTPUT}"
         echo "engine_bin=${ENGINE_BIN}" >> "${GITHUB_OUTPUT}"

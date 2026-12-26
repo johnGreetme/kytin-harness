@@ -67,13 +67,40 @@ function walkFiles(dir, out = []) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Zero `.py` or `.wasm` files anywhere in `kytin-harness`
+// 1. Zero `.py`, `.pyc`, or `.wasm` files anywhere in `kytin-harness`
 // ---------------------------------------------------------------------------
 const allFiles = walkFiles(repoRoot);
 for (const file of allFiles) {
   const rel = path.relative(repoRoot, file);
-  if (file.endsWith('.py') || file.endsWith('.wasm')) {
+  if (file.endsWith('.py') || file.endsWith('.pyc') || file.endsWith('.wasm')) {
     errors.push(`Forbidden solver binary/source artifact found: ${rel}`);
+  }
+}
+
+// Validate staged Nuitka `--standalone` bundle layout if `resources/kytin-certifier` is present
+const stagedCertifierDir = path.join(
+  repoRoot,
+  'packages',
+  'vscode-extension',
+  'resources',
+  'kytin-certifier',
+);
+if (fs.existsSync(stagedCertifierDir)) {
+  const stagedCandidates = [
+    path.join(stagedCertifierDir, 'kytin-certifier'),
+    path.join(stagedCertifierDir, 'kytin-certifier.exe'),
+    path.join(stagedCertifierDir, 'kytin-certifier.dist', 'kytin-certifier'),
+    path.join(stagedCertifierDir, 'kytin-certifier.dist', 'kytin-certifier.exe'),
+    path.join(stagedCertifierDir, 'bin', 'kytin-certifier'),
+    path.join(stagedCertifierDir, 'bin', 'kytin-certifier.exe'),
+  ];
+  const hasExecutable = stagedCandidates.some(
+    (cand) => fs.existsSync(cand) && fs.statSync(cand).isFile() && fs.statSync(cand).size > 0,
+  );
+  if (!hasExecutable) {
+    errors.push(
+      'packages/vscode-extension/resources/kytin-certifier exists on disk without a valid standalone kytin-certifier(.exe) executable',
+    );
   }
 }
 

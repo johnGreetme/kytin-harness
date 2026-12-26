@@ -8,6 +8,7 @@ import {
   BeliefLedger,
   classifyShellCommand,
   GuardedShellExecutor,
+  InMemoryMasterKeyStore,
   KytinCheckpointService,
   KytinReceiptLedgerSigner,
   KytinSecretVault,
@@ -173,7 +174,7 @@ test('WorktreeSupervisor & 4-Lock WorktreeMergeGate manage isolated git worktree
 
     const vault = new KytinSecretVault({
       storagePath: path.join(tmpDir, 'vault.enc.json'),
-      masterKeyPath: path.join(tmpDir, 'vault.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
     });
     const signer = new KytinReceiptLedgerSigner({ secretVault: vault });
     const primaryLedger = new BeliefLedger();

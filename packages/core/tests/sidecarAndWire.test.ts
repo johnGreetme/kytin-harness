@@ -19,7 +19,9 @@ test('6-tier sidecar discovery resolves in strict precedence order across darwin
   const existingPosix = new Set<string>([
     '/env/kytin-certifier',
     '/custom/kytin-certifier',
+    '/app/Resources/kytin-certifier/kytin-certifier',
     '/app/Resources/kytin-certifier/bin/kytin-certifier',
+    '/Users/alice/.kytin/runtime/kytin-certifier/kytin-certifier',
     '/Users/alice/.kytin/runtime/bin/kytin-certifier',
     '/usr/local/bin/kytin-certifier',
     '/repos/kytin-certifier/.venv/bin/kytin-certifier',
@@ -53,8 +55,17 @@ test('6-tier sidecar discovery resolves in strict precedence order across darwin
   assert.equal(t2.source, 'custom');
   assert.equal(t2.resolvedPath, '/custom/kytin-certifier');
 
-  // Tier 3: bundled
+  // Tier 3: bundled (--standalone directory layout first, then legacy bin/ fallback)
   existingPosix.delete('/custom/kytin-certifier');
+  const t3Standalone = resolveSidecarBinary({
+    ...basePosixHooks,
+    customSidecarPath: null,
+    env: { PATH: '/usr/bin:/usr/local/bin' },
+  });
+  assert.equal(t3Standalone.source, 'bundled');
+  assert.equal(t3Standalone.resolvedPath, '/app/Resources/kytin-certifier/kytin-certifier');
+
+  existingPosix.delete('/app/Resources/kytin-certifier/kytin-certifier');
   const t3 = resolveSidecarBinary({
     ...basePosixHooks,
     customSidecarPath: null,
@@ -63,8 +74,23 @@ test('6-tier sidecar discovery resolves in strict precedence order across darwin
   assert.equal(t3.source, 'bundled');
   assert.equal(t3.resolvedPath, '/app/Resources/kytin-certifier/bin/kytin-certifier');
 
-  // Tier 4: managed (Linux)
+  // Tier 4: managed (--standalone directory layout first, then legacy bin/ fallback)
   existingPosix.delete('/app/Resources/kytin-certifier/bin/kytin-certifier');
+  const t4Standalone = resolveSidecarBinary({
+    ...basePosixHooks,
+    platform: 'linux',
+    arch: 'x64',
+    resourcesPath: null,
+    customSidecarPath: null,
+    env: { PATH: '/usr/bin:/usr/local/bin' },
+  });
+  assert.equal(t4Standalone.source, 'managed');
+  assert.equal(
+    t4Standalone.resolvedPath,
+    '/Users/alice/.kytin/runtime/kytin-certifier/kytin-certifier',
+  );
+
+  existingPosix.delete('/Users/alice/.kytin/runtime/kytin-certifier/kytin-certifier');
   const t4 = resolveSidecarBinary({
     ...basePosixHooks,
     platform: 'linux',
@@ -188,7 +214,7 @@ test('Sidecar supervisor enforces strict loopback binding and builds serve-api C
 
   const args = buildServeApiCliArgs(
     {
-      llmBackend: 'mock',
+      llmBackend: 'llama_server',
       skipInitialSleep: true,
       dataRoot: '/tmp/kytin-data',
       host: '127.0.0.1',
@@ -197,7 +223,7 @@ test('Sidecar supervisor enforces strict loopback binding and builds serve-api C
   );
   assert.deepEqual(args, [
     '--llm-backend',
-    'mock',
+    'llama_server',
     '--skip-initial-sleep',
     'serve-api',
     '--host',
@@ -277,12 +303,12 @@ test('IncrementalSseParser reassembles chunked frames & KytinEngineClient stream
       res.end(
         JSON.stringify({
           status: 'ok',
-          version: '0.3.2',
+          version: '0.3.3',
           diana_os_core_online: true,
           diana_os_core_status: 'online',
           bwrap_available: false,
           sandbox_backend: 'subprocess_rlimit',
-          supported_backends: ['llama_server', 'vllm', 'gemini', 'claude', 'grok', 'mock'],
+          supported_backends: ['llama_server', 'vllm', 'gemini', 'claude', 'grok'],
           capabilities: ['policy_evaluate', 'explicit_sleep', 'job_cancel'],
         }),
       );
@@ -359,7 +385,7 @@ test('IncrementalSseParser reassembles chunked frames & KytinEngineClient stream
     const events: string[] = [];
     const jobRes = await client.certifyJob(
       'ws_test',
-      { claims: ['balance >= 0'], provider: 'mock' },
+      { claims: ['balance >= 0'], provider: 'deterministic' },
       { onEvent: (ev) => events.push(ev.event_type) },
     );
     assert.equal(jobRes.verdict, 'SAT');

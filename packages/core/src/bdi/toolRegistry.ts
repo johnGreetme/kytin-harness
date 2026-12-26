@@ -48,7 +48,7 @@ import {
   type TrackedPremiseInput,
   type WriteGateReceipt,
 } from '../common/types.js';
-import { isProtectedGovernancePath } from '../security/agentHookEvaluator.js';
+import { isProtectedGovernancePath } from '../security/governanceGuard.js';
 import { redactSecretValue } from '../security/secretVault.js';
 import { classifyShellCommand } from '../security/shellGuard.js';
 import { evaluateResinPredicates, parseResinFile } from '../workspace/resinInvariants.js';

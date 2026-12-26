@@ -14,6 +14,7 @@ import {
   KytinSidecarSupervisor,
   KytinVramMonitor,
   type IKytinBdiRuntime,
+  type IKytinMasterKeyStore,
   type IVramProbe,
   type KytinSidecarSupervisorOptions,
   type SidecarDiscoveryHooks,
@@ -24,6 +25,8 @@ export interface CliServicesOverrides {
   readonly configPath?: string;
   readonly vaultPath?: string;
   readonly masterKeyPath?: string;
+  readonly masterKeyStore?: IKytinMasterKeyStore;
+  readonly allowInsecureKeyfile?: boolean;
   readonly routingStore?: KytinRoutingConfigStore;
   readonly secretVault?: KytinSecretVault;
   readonly vramMonitor?: KytinVramMonitor;
@@ -71,7 +74,12 @@ export function resolveCliServices(
     overrides.secretVault ??
     new KytinSecretVault({
       storagePath: vaultPath,
-      masterKeyPath,
+      legacyMasterKeyPath: masterKeyPath,
+      env: io.env,
+      ...(overrides.masterKeyStore ? { masterKeyStore: overrides.masterKeyStore } : {}),
+      ...(overrides.allowInsecureKeyfile !== undefined
+        ? { allowInsecureKeyfile: overrides.allowInsecureKeyfile }
+        : {}),
     });
   const receiptSigner = new KytinReceiptLedgerSigner({ secretVault });
   const vramMonitor =
@@ -129,7 +137,6 @@ export async function withManagedOrInjectedEngine<T>(
   const supervisor = new KytinSidecarSupervisor({
     host: '127.0.0.1',
     port: 0,
-    llmBackend: 'mock',
     skipInitialSleep: true,
     ...(tempDataDir ? { dataRoot: tempDataDir } : {}),
     discoveryHooks: services.discoveryHooks,

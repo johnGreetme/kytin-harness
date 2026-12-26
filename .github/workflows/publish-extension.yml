@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       certifier_release_url_base:
-        description: "Base URL containing signed kytin-certifier native release archives + SHA256SUMS.txt"
+        description: "Base URL containing signed kytin-certifier Nuitka standalone native release archives + SHA256SUMS.txt"
         required: false
-        default: "https://github.com/johnGreetme/kytin-harness/releases/download/engine-v0.3.2"
+        default: "https://github.com/johnGreetme/kytin-harness/releases/download/engine-v0.3.3"
       dry_run:
         description: "Package and audit target .vsix bundles without publishing"
         type: boolean
@@ -72,16 +72,17 @@ jobs:
         shell: bash
         run: rm -rf packages/vscode-extension/resources/kytin-certifier
 
-      - name: Stage compiled native kytin-certifier binary for ${{ matrix.target }}
+      - name: Stage compiled Nuitka standalone kytin-certifier bundle for ${{ matrix.target }}
         if: ${{ matrix.target != 'universal' }}
         shell: bash
         env:
-          RELEASE_BASE: ${{ inputs.certifier_release_url_base || vars.KYTIN_CERTIFIER_RELEASE_BASE || 'https://github.com/johnGreetme/kytin-harness/releases/download/engine-v0.3.2' }}
+          RELEASE_BASE: ${{ inputs.certifier_release_url_base || vars.KYTIN_CERTIFIER_RELEASE_BASE || 'https://github.com/johnGreetme/kytin-harness/releases/download/engine-v0.3.3' }}
           ARCHIVE_NAME: ${{ matrix.archive_name }}
           BINARY_NAME: ${{ matrix.binary_name }}
         run: |
           set -euo pipefail
-          STAGE_DIR="packages/vscode-extension/resources/kytin-certifier/bin"
+          STAGE_DIR="packages/vscode-extension/resources/kytin-certifier"
+          rm -rf "$STAGE_DIR"
           mkdir -p "$STAGE_DIR"
           TMP_DL="$(mktemp -d)"
           curl -fsSL "${RELEASE_BASE}/SHA256SUMS.txt" -o "${TMP_DL}/SHA256SUMS.txt"
@@ -111,11 +112,12 @@ jobs:
             echo "Compiled ${BINARY_NAME} not found in archive ${ARCHIVE_NAME}" >&2
             exit 1
           fi
-          cp "${FOUND_BIN}" "${STAGE_DIR}/${BINARY_NAME}"
+          BUNDLE_SRC_DIR="$(dirname "${FOUND_BIN}")"
+          cp -a "${BUNDLE_SRC_DIR}/." "${STAGE_DIR}/"
           chmod +x "${STAGE_DIR}/${BINARY_NAME}" || true
-          # Hard IP gate: ensure zero raw .py or .wasm artifacts were unpacked
-          if find "packages/vscode-extension/resources" -type f \( -name "*.py" -o -name "*.wasm" \) | grep -q .; then
-            echo "Forbidden .py or .wasm artifact found in staged resources" >&2
+          # Hard IP gate: ensure zero raw .py, .pyc, or .wasm artifacts were unpacked
+          if find "packages/vscode-extension/resources" -type f \( -name "*.py" -o -name "*.pyc" -o -name "*.wasm" \) | grep -q .; then
+            echo "Forbidden .py, .pyc, or .wasm artifact found in staged resources" >&2
             exit 1
           fi
 
@@ -267,7 +269,7 @@ jobs:
 
       - name: Fetch binary-only engine archives + SHA256SUMS.txt for latest CLI downloads
         env:
-          RELEASE_BASE: ${{ inputs.certifier_release_url_base || vars.KYTIN_CERTIFIER_RELEASE_BASE || 'https://github.com/johnGreetme/kytin-harness/releases/download/engine-v0.3.2' }}
+          RELEASE_BASE: ${{ inputs.certifier_release_url_base || vars.KYTIN_CERTIFIER_RELEASE_BASE || 'https://github.com/johnGreetme/kytin-harness/releases/download/engine-v0.3.3' }}
         run: |
           set -euo pipefail
           for asset in \

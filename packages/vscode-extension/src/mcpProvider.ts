@@ -28,6 +28,21 @@ export interface McpStdioDefinitionDescriptor {
  * Builds the non-interactive stdio MCP definition pointing to the bundled `dist/kytin-cli.mjs`
  * (or `npx --yes @kytin/cli` fallback if running unbundled).
  */
+function resolveBundledCertifierBin(extensionPath: string): string | null {
+  const binName = process.platform === 'win32' ? 'kytin-certifier.exe' : 'kytin-certifier';
+  const candidates = [
+    path.join(extensionPath, 'resources', 'kytin-certifier', binName),
+    path.join(extensionPath, 'resources', 'kytin-certifier', 'kytin-certifier.dist', binName),
+    path.join(extensionPath, 'resources', 'kytin-certifier', 'bin', binName),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 export function buildKytinMcpStdioDescriptor(options: {
   readonly extensionPath: string;
   readonly workspaceRoot?: string;
@@ -35,16 +50,9 @@ export function buildKytinMcpStdioDescriptor(options: {
 }): McpStdioDefinitionDescriptor {
   const bundledCliPath = path.join(options.extensionPath, 'dist', 'kytin-cli.mjs');
   const wsArgs = options.workspaceRoot ? ['--workspace', options.workspaceRoot] : [];
-  const binName = process.platform === 'win32' ? 'kytin-certifier.exe' : 'kytin-certifier';
-  const bundledBinCandidate = path.join(
-    options.extensionPath,
-    'resources',
-    'kytin-certifier',
-    'bin',
-    binName,
-  );
+  const bundledBinCandidate = resolveBundledCertifierBin(options.extensionPath);
   const env: Record<string, string> =
-    !process.env['KYTIN_CERTIFIER_BIN'] && fs.existsSync(bundledBinCandidate)
+    !process.env['KYTIN_CERTIFIER_BIN'] && bundledBinCandidate
       ? { KYTIN_CERTIFIER_BIN: bundledBinCandidate }
       : {};
 
@@ -54,7 +62,7 @@ export function buildKytinMcpStdioDescriptor(options: {
       command: options.nodeExecPath ?? process.execPath,
       args: [bundledCliPath, 'mcp', '--transport', 'stdio', ...wsArgs],
       env,
-      version: '0.3.0',
+      version: '0.3.1',
     };
   }
 
@@ -63,7 +71,7 @@ export function buildKytinMcpStdioDescriptor(options: {
     command: 'npx',
     args: ['--yes', '@kytin/cli', 'mcp', '--transport', 'stdio', ...wsArgs],
     env,
-    version: '0.3.0',
+    version: '0.3.1',
   };
 }
 
@@ -100,12 +108,11 @@ export function configureWorkspaceMcpJson(
   const bundledCli = extensionPath
     ? path.join(extensionPath, 'dist', 'kytin-cli.mjs')
     : null;
-  const binName = process.platform === 'win32' ? 'kytin-certifier.exe' : 'kytin-certifier';
   const bundledBinCandidate = extensionPath
-    ? path.join(extensionPath, 'resources', 'kytin-certifier', 'bin', binName)
+    ? resolveBundledCertifierBin(extensionPath)
     : null;
   const envBlock =
-    bundledBinCandidate && fs.existsSync(bundledBinCandidate)
+    bundledBinCandidate
       ? { env: { KYTIN_CERTIFIER_BIN: bundledBinCandidate } }
       : {};
 

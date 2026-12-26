@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   computeManifestSha256,
+  InMemoryMasterKeyStore,
   KytinCheckpointService,
   KytinReceiptLedgerSigner,
   KytinSecretVault,
@@ -68,7 +69,7 @@ export async function runDemoCommand(
     const walletPath = path.join(demoWorkspace, 'src', 'wallet.ts');
     fs.writeFileSync(walletPath, originalCode, 'utf8');
 
-    // Step 1: Lock balance invariant with deterministic predicates
+    // Step 1: Lock balance invariant with deterministic structural & grounded file predicates
     const demoResin = [
       'invariant no_overdraft {',
       '  scope: "src/**/*.ts"',
@@ -76,7 +77,7 @@ export async function runDemoCommand(
       '  rule: "Wallet balance must never allow overdrafts or bypass the insufficient-funds guard"',
       '  forbid_pattern: "allowOverdraft\\\\s*=\\\\s*true"',
       '  require_pattern: "if\\\\s*\\\\(\\\\s*amount\\\\s*>\\\\s*balance\\\\s*\\\\)"',
-      '  expr: "balance >= 0"',
+      '  expr: "line_count <= 50 && is_empty == false"',
       '}',
       '',
     ].join('\n');
@@ -84,7 +85,7 @@ export async function runDemoCommand(
 
     const demoVault = new KytinSecretVault({
       storagePath: path.join(tempRoot, 'demo-vault.enc.json'),
-      masterKeyPath: path.join(tempRoot, 'demo-vault.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
     });
     const demoSigner = new KytinReceiptLedgerSigner({ secretVault: demoVault });
     const nodeFs = new NodeKytinFs();
@@ -142,11 +143,6 @@ export async function runDemoCommand(
         unsafeManifest,
         unsafeCandidateReceipt,
         demoWorkspace,
-        {
-          resinExprVarsByPath: {
-            'src/wallet.ts': { balance: -50 },
-          },
-        },
       );
     } catch (err) {
       if (err instanceof WriteGateResinPredicateError) {
@@ -211,11 +207,6 @@ export async function runDemoCommand(
       certifiedManifest,
       certifiedReceipt,
       demoWorkspace,
-      {
-        resinExprVarsByPath: {
-          'src/wallet.ts': { balance: 100 },
-        },
-      },
     );
 
     // Step 4: Offline Ed25519 signature + hash-chain audit verification
@@ -249,7 +240,7 @@ export async function runDemoCommand(
     io.stdout(`${renderHeroBanner(io.colorEnabled)}\n\n`);
     io.stdout(
       `${c.green('1.')} ${c.bold('Locked Project Rule')} (.kytin/invariants.resin)\n` +
-        `   Rule [no_overdraft]: forbid_pattern + require_pattern + expr("balance >= 0")\n\n` +
+        `   Rule [no_overdraft]: forbid_pattern + require_pattern + expr("line_count <= 50 && is_empty == false")\n\n` +
         `${c.red('2.')} ${c.bold('Attempted Unsafe AI Overdraft Patch')} -> ${c.red('BLOCKED BEFORE DISK')}\n` +
         `   Caught: ${blockedErrorDetail}\n` +
         `   Disk check: src/wallet.ts 100% untouched (${diskUntouchedOnViolation ? 'verified' : 'failed'})\n\n` +

@@ -44,6 +44,7 @@ import {
   type CloudBYOKProvider,
   type FileDiffPreview,
   type IKytinBdiRuntime,
+  type IKytinMasterKeyStore,
   type ProposerFetchFn,
   type SidecarDiscoveryHooks,
 } from '@kytin/core';
@@ -99,6 +100,8 @@ export interface KytinExtensionControllerOptions {
   readonly configPath?: string;
   readonly vaultPath?: string;
   readonly masterKeyPath?: string;
+  readonly masterKeyStore?: IKytinMasterKeyStore;
+  readonly allowInsecureKeyfile?: boolean;
   readonly routingStore?: KytinRoutingConfigStore;
   readonly secretVault?: KytinSecretVault;
   readonly vramMonitor?: KytinVramMonitor;
@@ -122,7 +125,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: johnGreetme/kytin-harness@v0.3.0
+      - uses: johnGreetme/kytin-harness@v0.3.1
         with:
           verify-ledger: true
 `;
@@ -175,7 +178,11 @@ export class KytinExtensionController {
       options.secretVault ??
       new KytinSecretVault({
         storagePath: options.vaultPath ?? path.join(kytinHome, 'vault.enc.json'),
-        masterKeyPath: options.masterKeyPath ?? path.join(kytinHome, 'vault.master.key'),
+        legacyMasterKeyPath: options.masterKeyPath ?? path.join(kytinHome, 'vault.master.key'),
+        ...(options.masterKeyStore ? { masterKeyStore: options.masterKeyStore } : {}),
+        ...(options.allowInsecureKeyfile !== undefined
+          ? { allowInsecureKeyfile: options.allowInsecureKeyfile }
+          : {}),
       });
     this.receiptSigner = new KytinReceiptLedgerSigner({ secretVault: this.secretVault });
     this.vramMonitor = options.vramMonitor ?? new KytinVramMonitor();
@@ -925,7 +932,6 @@ export class KytinExtensionController {
     const supervisor = new KytinSidecarSupervisor({
       host: '127.0.0.1',
       port: 0,
-      llmBackend: 'mock',
       skipInitialSleep: true,
       dataRoot: tmpData,
       discoveryHooks: this._effectiveDiscoveryHooks(),

@@ -8,11 +8,11 @@
 //     `kytin-certifier` `v0.3.1+` `ConfigDict(extra="forbid")` wire contracts.
 //
 // Declarative `.resin` grammar example:
-//   invariant no_overdraft {
+//   invariant compact_non_empty_ledger {
 //     scope: "ledger.py"
 //     severity: hard
-//     rule: "Balances must never drop below 0"
-//     expr: "balance >= 0"
+//     rule: "Ledger module must be non-empty and stay within 250 lines"
+//     expr: "line_count <= 250 && is_empty == false"
 //   }
 //
 //   invariant no_raw_eval {
@@ -60,6 +60,7 @@ export interface ResinDiagnostic {
     | 'RESIN_INVALID_SEVERITY'
     | 'RESIN_INVALID_REGEX'
     | 'RESIN_INVALID_EXPR'
+    | 'RESIN_UNGROUNDED_EXPR'
     | 'RESIN_INVALID_MAX_LINES'
     | 'RESIN_MISSING_RULE'
     | 'RESIN_EMPTY_RULE'
@@ -181,6 +182,16 @@ export interface ResinInvariantDraftInput {
 
 export type ResinExprValue = string | number | boolean | null;
 
+export type GroundedResinVarType = 'number' | 'boolean' | 'string';
+
+export const GROUNDED_RESIN_EXPR_VARS: Readonly<Record<string, GroundedResinVarType>> =
+  Object.freeze({
+    line_count: 'number',
+    char_count: 'number',
+    is_empty: 'boolean',
+    file_path: 'string',
+  });
+
 export type ResinCandidateFileInput =
   | {
       readonly filePath: string;
@@ -288,20 +299,39 @@ export function computeHasDeterministicPredicates(input: {
 type ExprCompareOp = '==' | '!=' | '<' | '<=' | '>' | '>=';
 
 type ExprAstNode =
-  | { readonly kind: 'literal'; readonly value: ResinExprValue }
-  | { readonly kind: 'ident'; readonly name: string }
-  | { readonly kind: 'not'; readonly operand: ExprAstNode }
+  | {
+      readonly kind: 'literal';
+      readonly value: ResinExprValue;
+      readonly startOffset: number;
+      readonly endOffset: number;
+    }
+  | {
+      readonly kind: 'ident';
+      readonly name: string;
+      readonly startOffset: number;
+      readonly endOffset: number;
+    }
+  | {
+      readonly kind: 'not';
+      readonly operand: ExprAstNode;
+      readonly startOffset: number;
+      readonly endOffset: number;
+    }
   | {
       readonly kind: 'logical';
       readonly op: '&&' | '||';
       readonly left: ExprAstNode;
       readonly right: ExprAstNode;
+      readonly startOffset: number;
+      readonly endOffset: number;
     }
   | {
       readonly kind: 'compare';
       readonly op: ExprCompareOp;
       readonly left: ExprAstNode;
       readonly right: ExprAstNode;
+      readonly startOffset: number;
+      readonly endOffset: number;
     };
 
 interface ExprToken {
@@ -528,18 +558,28 @@ export function validateResinExpr(
     readonly baseCol?: number;
     readonly mapPosition?: ExprSourcePositionMapper;
     readonly invariantId?: string;
+    readonly groundedVars?: Readonly<Record<string, GroundedResinVarType>>;
   },
 ): ResinExprValidationResult {
   const mapPos =
     options?.mapPosition ??
     defaultPositionMapper(exprSource, options?.baseLine ?? 1, options?.baseCol ?? 1);
   const invId = options?.invariantId;
+  const effectiveGroundedVars: Record<string, GroundedResinVarType> = {
+    ...GROUNDED_RESIN_EXPR_VARS,
+    ...(options?.groundedVars ?? {}),
+  };
 
-  const makeDiag = (startOff: number, endOff: number, message: string): ResinDiagnostic => {
+  const makeDiag = (
+    startOff: number,
+    endOff: number,
+    message: string,
+    code: 'RESIN_INVALID_EXPR' | 'RESIN_UNGROUNDED_EXPR' = 'RESIN_INVALID_EXPR',
+  ): ResinDiagnostic => {
     const start = mapPos(startOff);
     const end = mapPos(Math.max(startOff + 1, endOff));
     return {
-      code: 'RESIN_INVALID_EXPR',
+      code,
       severity: 'error',
       message,
       startLineNumber: start.line,
@@ -594,7 +634,14 @@ export function validateResinExpr(
         }
         return null;
       }
-      left = { kind: 'logical', op: '||', left, right };
+      left = {
+        kind: 'logical',
+        op: '||',
+        left,
+        right,
+        startOffset: left.startOffset,
+        endOffset: right.endOffset,
+      };
     }
     return left;
   };
@@ -617,7 +664,14 @@ export function validateResinExpr(
         }
         return null;
       }
-      left = { kind: 'logical', op: '&&', left, right };
+      left = {
+        kind: 'logical',
+        op: '&&',
+        left,
+        right,
+        startOffset: left.startOffset,
+        endOffset: right.endOffset,
+      };
     }
     return left;
   };
@@ -636,7 +690,12 @@ export function validateResinExpr(
         }
         return null;
       }
-      return { kind: 'not', operand };
+      return {
+        kind: 'not',
+        operand,
+        startOffset: bangTok.startOffset,
+        endOffset: operand.endOffset,
+      };
     }
     return parseComparison();
   };
@@ -672,7 +731,14 @@ export function validateResinExpr(
         );
         return null;
       }
-      return { kind: 'compare', op: opTok.value as ExprCompareOp, left, right };
+      return {
+        kind: 'compare',
+        op: opTok.value as ExprCompareOp,
+        left,
+        right,
+        startOffset: left.startOffset,
+        endOffset: right.endOffset,
+      };
     }
     return left;
   };
@@ -705,24 +771,54 @@ export function validateResinExpr(
     }
     if (t.kind === 'number') {
       consume();
-      return { kind: 'literal', value: Number(t.value) };
+      return {
+        kind: 'literal',
+        value: Number(t.value),
+        startOffset: t.startOffset,
+        endOffset: t.endOffset,
+      };
     }
     if (t.kind === 'string') {
       consume();
-      return { kind: 'literal', value: t.value };
+      return {
+        kind: 'literal',
+        value: t.value,
+        startOffset: t.startOffset,
+        endOffset: t.endOffset,
+      };
     }
     if (t.kind === 'ident') {
       consume();
       if (t.value === 'true') {
-        return { kind: 'literal', value: true };
+        return {
+          kind: 'literal',
+          value: true,
+          startOffset: t.startOffset,
+          endOffset: t.endOffset,
+        };
       }
       if (t.value === 'false') {
-        return { kind: 'literal', value: false };
+        return {
+          kind: 'literal',
+          value: false,
+          startOffset: t.startOffset,
+          endOffset: t.endOffset,
+        };
       }
       if (t.value === 'null') {
-        return { kind: 'literal', value: null };
+        return {
+          kind: 'literal',
+          value: null,
+          startOffset: t.startOffset,
+          endOffset: t.endOffset,
+        };
       }
-      return { kind: 'ident', name: t.value };
+      return {
+        kind: 'ident',
+        name: t.value,
+        startOffset: t.startOffset,
+        endOffset: t.endOffset,
+      };
     }
 
     if (t.kind === 'eof') {
@@ -755,6 +851,148 @@ export function validateResinExpr(
         extra.startOffset,
         Math.max(extra.startOffset + 1, extra.endOffset),
         `Unexpected token "${extra.value}" in \`expr\`.`,
+      ),
+    };
+  }
+
+  let typeError: ResinDiagnostic | null = null;
+  let referencedIdentCount = 0;
+
+  const inferNodeType = (node: ExprAstNode): GroundedResinVarType | null => {
+    switch (node.kind) {
+      case 'literal': {
+        if (typeof node.value === 'number') {
+          return 'number';
+        }
+        if (typeof node.value === 'boolean') {
+          return 'boolean';
+        }
+        if (typeof node.value === 'string') {
+          return 'string';
+        }
+        typeError =
+          typeError ??
+          makeDiag(
+            node.startOffset,
+            node.endOffset,
+            'Unsupported `null` literal in `expr`; expected typed number, boolean, or string.',
+          );
+        return null;
+      }
+      case 'ident': {
+        referencedIdentCount += 1;
+        const groundedType = effectiveGroundedVars[node.name];
+        if (!groundedType) {
+          const allowedList = Object.keys(effectiveGroundedVars).sort().join(', ');
+          typeError =
+            typeError ??
+            makeDiag(
+              node.startOffset,
+              node.endOffset,
+              `Ungrounded identifier "${node.name}" in \`expr\`. Only grounded typed variables (${allowedList}) are supported; use \`forbid_pattern\` or \`require_pattern\` for source-text rules.`,
+              'RESIN_UNGROUNDED_EXPR',
+            );
+          return null;
+        }
+        return groundedType;
+      }
+      case 'not': {
+        const innerT = inferNodeType(node.operand);
+        if (innerT === null) {
+          return null;
+        }
+        if (innerT !== 'boolean') {
+          typeError =
+            typeError ??
+            makeDiag(
+              node.startOffset,
+              node.endOffset,
+              `Logical negation \`!\` requires a boolean expression, got ${innerT}.`,
+            );
+          return null;
+        }
+        return 'boolean';
+      }
+      case 'logical': {
+        const lType = inferNodeType(node.left);
+        const rType = inferNodeType(node.right);
+        if (lType === null || rType === null) {
+          return null;
+        }
+        if (lType !== 'boolean' || rType !== 'boolean') {
+          typeError =
+            typeError ??
+            makeDiag(
+              node.startOffset,
+              node.endOffset,
+              `Logical operator \`${node.op}\` requires boolean operands, got ${lType} and ${rType}.`,
+            );
+          return null;
+        }
+        return 'boolean';
+      }
+      case 'compare': {
+        const lType = inferNodeType(node.left);
+        const rType = inferNodeType(node.right);
+        if (lType === null || rType === null) {
+          return null;
+        }
+        if (node.op === '<' || node.op === '<=' || node.op === '>' || node.op === '>=') {
+          if (lType !== 'number' || rType !== 'number') {
+            typeError =
+              typeError ??
+              makeDiag(
+                node.startOffset,
+                node.endOffset,
+                `Ordered comparison \`${node.op}\` requires numeric operands, got ${lType} and ${rType}.`,
+              );
+            return null;
+          }
+          return 'boolean';
+        }
+        if (lType !== rType) {
+          typeError =
+            typeError ??
+            makeDiag(
+              node.startOffset,
+              node.endOffset,
+              `Type mismatch in \`${node.op}\` comparison: cannot compare ${lType} with ${rType}.`,
+            );
+          return null;
+        }
+        return 'boolean';
+      }
+    }
+  };
+
+  const rootType = inferNodeType(ast);
+  if (typeError || rootType === null) {
+    return {
+      valid: false,
+      ast: null,
+      diagnostic: typeError ?? makeDiag(0, exprSource.length, 'Invalid typed `expr`.'),
+    };
+  }
+  if (rootType !== 'boolean') {
+    return {
+      valid: false,
+      ast: null,
+      diagnostic: makeDiag(
+        ast.startOffset,
+        ast.endOffset,
+        `Field \`expr\` must evaluate to a boolean predicate, got ${rootType}.`,
+      ),
+    };
+  }
+  if (referencedIdentCount === 0) {
+    return {
+      valid: false,
+      ast: null,
+      diagnostic: makeDiag(
+        ast.startOffset,
+        ast.endOffset,
+        'Constant-only `expr` is ungrounded; reference at least one grounded typed variable.',
+        'RESIN_UNGROUNDED_EXPR',
       ),
     };
   }
@@ -1328,6 +1566,7 @@ function validateRegexToken(
 export interface ParseResinOptions {
   readonly expandIncludes?: boolean;
   readonly resolveInclude?: (spec: string) => string | null;
+  readonly groundedVars?: Readonly<Record<string, GroundedResinVarType>>;
 }
 
 function draftToSyntheticIncludedBlock(
@@ -2021,6 +2260,7 @@ export function parseResinFile(source: string, options?: ParseResinOptions): Res
             const validated = validateResinExpr(valTok.value, {
               mapPosition: mapStringTokenOffset(valTok),
               invariantId: invId,
+              ...(options?.groundedVars ? { groundedVars: options.groundedVars } : {}),
             });
             if (!validated.valid && validated.diagnostic) {
               diagnostics.push(validated.diagnostic);
@@ -2048,6 +2288,7 @@ export function parseResinFile(source: string, options?: ParseResinOptions): Res
             baseLine: firstExprTok.line,
             baseCol: firstExprTok.col,
             invariantId: invId,
+            ...(options?.groundedVars ? { groundedVars: options.groundedVars } : {}),
           });
           if (!validated.valid && validated.diagnostic) {
             diagnostics.push(validated.diagnostic);
@@ -2831,10 +3072,6 @@ export function evaluateResinPredicates(
       }
     }
 
-    const parsedExpr = exprText ? validateResinExpr(exprText) : null;
-    const exprAst = parsedExpr?.valid ? parsedExpr.ast : null;
-    const exprRequiredVars = exprAst ? collectExprIdentifiers(exprAst) : null;
-
     for (const file of preparedFiles) {
       if (!matchesResinScope(inv.scope, file.filePath)) {
         continue;
@@ -2955,7 +3192,7 @@ export function evaluateResinPredicates(
         });
       }
 
-      if (exprAst && exprText && exprRequiredVars) {
+      if (exprText) {
         const env: Record<string, ResinExprValue> = {
           line_count: file.actualLineCount,
           char_count: file.content.length,
@@ -2963,22 +3200,63 @@ export function evaluateResinPredicates(
           file_path: file.filePath,
           ...(file.vars ?? {}),
         };
-        let allBound = true;
-        for (const varName of exprRequiredVars) {
-          if (!(varName in env)) {
-            allBound = false;
-            break;
+        const fileGroundedVars: Record<string, GroundedResinVarType> = {
+          ...GROUNDED_RESIN_EXPR_VARS,
+        };
+        if (file.vars) {
+          for (const [varKey, varVal] of Object.entries(file.vars)) {
+            if (
+              typeof varVal === 'number' ||
+              typeof varVal === 'boolean' ||
+              typeof varVal === 'string'
+            ) {
+              fileGroundedVars[varKey] = typeof varVal as GroundedResinVarType;
+            }
           }
         }
-        if (allBound && !Boolean(evaluateExprAst(exprAst, env))) {
+
+        const parsedExpr = validateResinExpr(exprText, {
+          groundedVars: fileGroundedVars,
+          invariantId: inv.id,
+        });
+
+        if (!parsedExpr.valid || !parsedExpr.ast) {
           violations.push({
             invariantId: inv.id,
             predicateKind: 'expr',
             filePath: file.filePath,
             line: 1,
-            matchedText: exprText,
+            matchedText: parsedExpr.diagnostic?.message ?? `ungrounded/invalid expr: ${exprText}`,
             rule: ruleText,
           });
+        } else {
+          const exprRequiredVars = collectExprIdentifiers(parsedExpr.ast);
+          let unboundVar: string | null = null;
+          for (const varName of exprRequiredVars) {
+            if (!(varName in env) || env[varName] === null || env[varName] === undefined) {
+              unboundVar = varName;
+              break;
+            }
+          }
+          if (unboundVar !== null) {
+            violations.push({
+              invariantId: inv.id,
+              predicateKind: 'expr',
+              filePath: file.filePath,
+              line: 1,
+              matchedText: `Ungrounded expr variable "${unboundVar}" in: ${exprText}`,
+              rule: ruleText,
+            });
+          } else if (!Boolean(evaluateExprAst(parsedExpr.ast, env))) {
+            violations.push({
+              invariantId: inv.id,
+              predicateKind: 'expr',
+              filePath: file.filePath,
+              line: 1,
+              matchedText: exprText,
+              rule: ruleText,
+            });
+          }
         }
       }
     }

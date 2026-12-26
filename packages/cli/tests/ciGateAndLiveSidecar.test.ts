@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { InMemoryMasterKeyStore } from '@kytin/core';
 import {
   createBufferedCliIo,
   runKytinCli,
@@ -29,12 +30,12 @@ function startMockCiGateCertifierServer(): Promise<{
         res.end(
           JSON.stringify({
             status: 'ok',
-            version: '0.3.2',
+            version: '0.3.3',
             diana_os_core_online: true,
             diana_os_core_status: 'online',
             bwrap_available: false,
             sandbox_backend: 'subprocess_rlimit',
-            supported_backends: ['mock'],
+            supported_backends: ['llama_server'],
             capabilities: ['policy_evaluate', 'explicit_sleep', 'job_cancel'],
           }),
         );
@@ -208,6 +209,7 @@ test('kytin ci-gate blocks PR diffs violating hard .resin predicates with exact 
       configPath: path.join(homeDir, '.kytin', 'config.json'),
       vaultPath: path.join(homeDir, '.kytin', 'vault.enc.json'),
       masterKeyPath: path.join(homeDir, '.kytin', 'vault.master.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
       engineBaseUrl: mockServer.baseUrl,
     };
 
@@ -359,6 +361,11 @@ test(
         configPath: path.join(homeDir, '.kytin', 'config.json'),
         vaultPath: path.join(homeDir, '.kytin', 'vault.enc.json'),
         masterKeyPath: path.join(homeDir, '.kytin', 'vault.master.key'),
+        masterKeyStore: new InMemoryMasterKeyStore(),
+      };
+      const isolatedEnv = {
+        ...process.env,
+        KYTIN_HOME: path.join(homeDir, '.kytin'),
       };
 
       // 1. Violating branch commit -> live `kytin ci-gate --base-ref HEAD~1` exits 1
@@ -371,7 +378,7 @@ test(
       execFileSync('git', ['add', 'src/worker.ts'], { cwd: repoDir, stdio: 'ignore' });
       execFileSync('git', ['commit', '-m', 'unsafe import'], { cwd: repoDir, stdio: 'ignore' });
 
-      const failIo = createBufferedCliIo({ cwd: repoDir, homedir: homeDir });
+      const failIo = createBufferedCliIo({ cwd: repoDir, homedir: homeDir, env: isolatedEnv });
       const failExit = await runKytinCli(
         ['ci-gate', '--workspace', repoDir, '--base-ref', 'main', '--markdown-summary'],
         failIo,
@@ -390,7 +397,7 @@ test(
       execFileSync('git', ['commit', '-m', 'safe fix'], { cwd: repoDir, stdio: 'ignore' });
 
       const passJsonPath = path.join(tmpDir, 'live-pass.json');
-      const passIo = createBufferedCliIo({ cwd: repoDir, homedir: homeDir });
+      const passIo = createBufferedCliIo({ cwd: repoDir, homedir: homeDir, env: isolatedEnv });
       const passExit = await runKytinCli(
         [
           'ci-gate',

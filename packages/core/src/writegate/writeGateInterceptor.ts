@@ -37,6 +37,10 @@ import {
   type Tier2ApprovalAuditRecord,
   type WriteGateReceipt,
 } from '../common/types.js';
+import {
+  GovernanceSelfTamperingError,
+  isProtectedGovernancePath,
+} from '../security/governanceGuard.js';
 import type { KytinReceiptLedgerSigner } from '../security/receiptLedgerSigner.js';
 import {
   evaluateResinPredicates,
@@ -61,6 +65,7 @@ export type WriteGateBlockCode =
   | 'NON_ZERO_TENSION'
   | 'DIGEST_MISMATCH'
   | 'WORKSPACE_ESCAPE'
+  | 'GOVERNANCE_PATH_LOCKED'
   | 'INVALID_MANIFEST'
   | 'DIAGNOSTIC_LOCK'
   | 'RESIN_PREDICATE_VIOLATION';
@@ -74,6 +79,21 @@ export class WriteGateBlockedError extends Error {
     this.name = 'WriteGateBlockedError';
     this.code = code;
     this.receiptId = receiptId;
+  }
+}
+
+export class WriteGateGovernanceLockError extends WriteGateBlockedError {
+  public readonly targetPath: string;
+
+  public constructor(targetPath: string, message?: string, receiptId?: string) {
+    super(
+      'GOVERNANCE_PATH_LOCKED',
+      message ??
+        `Write-Gate Self-Tampering Lock blocked manifest operation targeting protected governance path "${targetPath}".`,
+      receiptId,
+    );
+    this.name = 'WriteGateGovernanceLockError';
+    this.targetPath = targetPath;
   }
 }
 
@@ -425,10 +445,13 @@ export class KytinWriteGateInterceptor implements IDisposable {
     let absPath: string;
     try {
       absPath = await resolveWorkspacePathWithFs(this._fs, candidatePath, normRoot, {
-        forbidGitInternal: true,
+        forbidGitInternal: false,
         context: `manifest:${candidatePath}`,
       });
     } catch (err) {
+      if (err instanceof GovernanceSelfTamperingError) {
+        throw new WriteGateGovernanceLockError(err.targetPath, err.message, receiptId);
+      }
       const msg =
         err instanceof WorkspaceConfinementError || err instanceof Error
           ? err.message
@@ -446,10 +469,10 @@ export class KytinWriteGateInterceptor implements IDisposable {
     }
 
     const relPath = toWorkspaceRelativePath(absPath, normRoot);
-    if (relPath.split('/').includes('.git')) {
-      throw new WriteGateBlockedError(
-        'WORKSPACE_ESCAPE',
-        `Write-Gate blocked manifest mutation inside protected ".git/" directory ("${relPath}").`,
+    if (isProtectedGovernancePath(relPath)) {
+      throw new WriteGateGovernanceLockError(
+        relPath,
+        `Write-Gate Self-Tampering Lock blocked manifest mutation of protected governance path "${relPath}".`,
         receiptId,
       );
     }
@@ -537,9 +560,6 @@ export class KytinWriteGateInterceptor implements IDisposable {
     workspaceRoot: string,
     options?: ApplyCertifiedManifestOptions,
   ): Promise<ApplyCertifiedManifestResult> {
-    // 1. Three-Key Receipt Verification
-    this.validateThreeKeys(receipt);
-
     const normRoot = normalizePosixPath(workspaceRoot);
     if (this._confinedWorkspaceRoot) {
       const rootPrefix =
@@ -551,25 +571,12 @@ export class KytinWriteGateInterceptor implements IDisposable {
         throw new WriteGateBlockedError(
           'WORKSPACE_ESCAPE',
           `Write-Gate blocked manifest target root "${normRoot}" outside confined worktree "${this._confinedWorkspaceRoot}".`,
-          receipt.receipt_id,
+          receipt?.receipt_id,
         );
       }
     }
 
-    // 2. Validate Manifest Shape & Strict Workspace / `.git/` / Symlink Confinement
-    if (
-      !manifest ||
-      manifest.version !== 1 ||
-      !Array.isArray(manifest.operations) ||
-      manifest.operations.length === 0
-    ) {
-      throw new WriteGateBlockedError(
-        'INVALID_MANIFEST',
-        'Write-Gate blocked manifest: expected non-empty { version: 1, operations: [...] }.',
-        receipt.receipt_id,
-      );
-    }
-
+    // 1. Pre-Flight Governance & Workspace Confinement Lock (runs BEFORE receipt/checkpoint/disk)
     const resolvedOps: Array<{
       readonly rawOp: PatchManifest['operations'][number];
       readonly srcAbs: string;
@@ -578,47 +585,62 @@ export class KytinWriteGateInterceptor implements IDisposable {
       readonly dstRel: string | null;
     }> = [];
 
-    for (const rawOp of manifest.operations) {
-      if (!rawOp || typeof rawOp.path !== 'string') {
-        throw new WriteGateBlockedError(
-          'INVALID_MANIFEST',
-          'Write-Gate blocked manifest: operation missing valid "path".',
-          receipt.receipt_id,
-        );
+    if (manifest && Array.isArray(manifest.operations)) {
+      for (const rawOp of manifest.operations) {
+        if (rawOp && typeof rawOp.path === 'string' && rawOp.path.trim().length > 0) {
+          const src = await this._assertSafeManifestWorkspacePath(
+            rawOp.path,
+            normRoot,
+            receipt?.receipt_id,
+          );
+          let dst: { absPath: string; relPath: string } | null = null;
+          if (rawOp.op === 'rename') {
+            if (typeof rawOp.newPath !== 'string' || !rawOp.newPath.trim()) {
+              throw new WriteGateBlockedError(
+                'INVALID_MANIFEST',
+                `Write-Gate blocked rename on "${src.relPath}": missing "newPath".`,
+                receipt?.receipt_id,
+              );
+            }
+            dst = await this._assertSafeManifestWorkspacePath(
+              rawOp.newPath,
+              normRoot,
+              receipt?.receipt_id,
+            );
+          } else if (rawOp.newPath !== undefined) {
+            throw new WriteGateBlockedError(
+              'INVALID_MANIFEST',
+              `Write-Gate blocked "${rawOp.op}" on "${src.relPath}": unexpected "newPath".`,
+              receipt?.receipt_id,
+            );
+          }
+          resolvedOps.push({
+            rawOp,
+            srcAbs: src.absPath,
+            srcRel: src.relPath,
+            dstAbs: dst?.absPath ?? null,
+            dstRel: dst?.relPath ?? null,
+          });
+        }
       }
-      const src = await this._assertSafeManifestWorkspacePath(
-        rawOp.path,
-        normRoot,
+    }
+
+    // 2. Three-Key Receipt Verification
+    this.validateThreeKeys(receipt);
+
+    // 3. Validate Manifest Shape
+    if (
+      !manifest ||
+      manifest.version !== 1 ||
+      !Array.isArray(manifest.operations) ||
+      manifest.operations.length === 0 ||
+      resolvedOps.length !== manifest.operations.length
+    ) {
+      throw new WriteGateBlockedError(
+        'INVALID_MANIFEST',
+        'Write-Gate blocked manifest: expected non-empty { version: 1, operations: [...] }.',
         receipt.receipt_id,
       );
-      let dst: { absPath: string; relPath: string } | null = null;
-      if (rawOp.op === 'rename') {
-        if (typeof rawOp.newPath !== 'string' || !rawOp.newPath.trim()) {
-          throw new WriteGateBlockedError(
-            'INVALID_MANIFEST',
-            `Write-Gate blocked rename on "${src.relPath}": missing "newPath".`,
-            receipt.receipt_id,
-          );
-        }
-        dst = await this._assertSafeManifestWorkspacePath(
-          rawOp.newPath,
-          normRoot,
-          receipt.receipt_id,
-        );
-      } else if (rawOp.newPath !== undefined) {
-        throw new WriteGateBlockedError(
-          'INVALID_MANIFEST',
-          `Write-Gate blocked "${rawOp.op}" on "${src.relPath}": unexpected "newPath".`,
-          receipt.receipt_id,
-        );
-      }
-      resolvedOps.push({
-        rawOp,
-        srcAbs: src.absPath,
-        srcRel: src.relPath,
-        dstAbs: dst?.absPath ?? null,
-        dstRel: dst?.relPath ?? null,
-      });
     }
 
     // 3. Deterministic Manifest SHA-256 Tamper Lock

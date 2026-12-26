@@ -113,7 +113,6 @@ export async function runChatReplCommand(
           managedSupervisor = new KytinSidecarSupervisor({
             host: '127.0.0.1',
             port: 0,
-            llmBackend: 'mock',
             skipInitialSleep: true,
             dataRoot: tempDataRoot,
             discoveryHooks: services.discoveryHooks,
@@ -428,7 +427,7 @@ export async function runChatReplCommand(
               invariant_id: ruleId,
               rule: rest,
               commit: true,
-              provider: 'mock',
+              provider: 'deterministic',
             });
             if (locked.invariant) {
               orchestrator.ledger.hydrateCertifiedU([

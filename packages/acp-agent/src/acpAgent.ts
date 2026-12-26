@@ -44,6 +44,7 @@ import {
   type CouragePivotUserAction,
   type IDisposable,
   type IKytinBdiRuntime,
+  type IKytinMasterKeyStore,
   type KytinSidecarSupervisorOptions,
   type ProposerFetchFn,
   type ProviderChoice,
@@ -60,7 +61,7 @@ import {
 
 export const KYTIN_ACP_PROTOCOL_VERSION = 1;
 export const KYTIN_ACP_AGENT_NAME = 'kytin-harness';
-export const KYTIN_ACP_AGENT_VERSION = '0.3.0';
+export const KYTIN_ACP_AGENT_VERSION = '0.3.1';
 export const KYTIN_ACP_HERO_DESCRIPTION =
   'Proof before disk. Deterministic verification for AI coding agents—in any editor.';
 
@@ -84,6 +85,7 @@ export interface KytinAcpAgentOptions {
   readonly configPath?: string;
   readonly vaultPath?: string;
   readonly masterKeyPath?: string;
+  readonly masterKeyStore?: IKytinMasterKeyStore;
   readonly routingStore?: KytinRoutingConfigStore;
   readonly secretVault?: KytinSecretVault;
   readonly vramMonitor?: KytinVramMonitor;
@@ -174,7 +176,8 @@ export class KytinAcpAgent {
       options.secretVault ??
       new KytinSecretVault({
         storagePath: options.vaultPath ?? path.join(kytinHome, 'vault.enc.json'),
-        masterKeyPath: options.masterKeyPath ?? path.join(kytinHome, 'vault.master.key'),
+        legacyMasterKeyPath: options.masterKeyPath ?? path.join(kytinHome, 'vault.master.key'),
+        ...(options.masterKeyStore ? { masterKeyStore: options.masterKeyStore } : {}),
       });
     this.receiptSigner = new KytinReceiptLedgerSigner({ secretVault: this.secretVault });
     this.vramMonitor = options.vramMonitor ?? new KytinVramMonitor();
@@ -214,7 +217,6 @@ export class KytinAcpAgent {
           this._managedSupervisor = new KytinSidecarSupervisor({
             host: '127.0.0.1',
             port: 0,
-            llmBackend: 'mock',
             skipInitialSleep: true,
             dataRoot: this._tempDataRoot,
             discoveryHooks: this._discoveryHooks,

@@ -6,6 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   computeManifestSha256,
+  InMemoryMasterKeyStore,
+  resolveSidecarBinary,
   type CertifierStreamEvent,
   type EvaluatePolicyResponse,
   type IKytinBdiRuntime,
@@ -44,12 +46,12 @@ test('kytin chat REPL supports slash commands, Tier-2 Shell Approval, COURAGE_PI
     const mockRuntime: IKytinBdiRuntime = {
       health: async () => ({
         status: 'ok',
-        version: '0.3.2',
+        version: '0.3.3',
         diana_os_core_online: true,
         diana_os_core_status: 'online',
         bwrap_available: false,
         sandbox_backend: 'subprocess_rlimit',
-        supported_backends: ['mock'],
+        supported_backends: ['llama_server'],
         capabilities: ['policy_evaluate', 'explicit_sleep', 'job_cancel'],
       }),
       listInvariants: async (wsId) => ({
@@ -276,6 +278,7 @@ test('kytin chat REPL supports slash commands, Tier-2 Shell Approval, COURAGE_PI
       configPath: path.join(homeDir, '.kytin', 'config.json'),
       vaultPath: path.join(homeDir, '.kytin', 'vault.enc.json'),
       masterKeyPath: path.join(homeDir, '.kytin', 'vault.master.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
       bdiRuntime: mockRuntime,
     };
 
@@ -327,6 +330,7 @@ test('kytin demo & kytin hooks install|uninstall work deterministically with zer
       configPath: path.join(homeDir, '.kytin', 'config.json'),
       vaultPath: path.join(homeDir, '.kytin', 'vault.enc.json'),
       masterKeyPath: path.join(homeDir, '.kytin', 'vault.master.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
     };
 
     // 1. `kytin demo --json` proves overdraft blocked before disk + certified apply + Ed25519 receipt valid
@@ -385,6 +389,7 @@ test('kytin engine install verifies SHA-256 checksums, aborts on mismatch, and e
       configPath: path.join(homeDir, '.kytin', 'config.json'),
       vaultPath: path.join(homeDir, '.kytin', 'vault.enc.json'),
       masterKeyPath: path.join(homeDir, '.kytin', 'vault.master.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
     };
 
     // 1. Online install with matching SHA-256 succeeds
@@ -508,6 +513,75 @@ test('kytin engine install verifies SHA-256 checksums, aborts on mismatch, and e
       fs.readFileSync(path.join(offlineInstallDir, target.binaryName), 'utf8'),
       fakeBinaryContent.toString('utf8'),
     );
+
+    // 4. Multi-file Nuitka `--standalone` directory tarball installs into `~/.kytin/runtime/kytin-certifier/`
+    //    preserving sibling `.dylib` libraries + relative symlinks and resolving via Tier 4 discovery
+    const standaloneSrcRoot = path.join(tmpDir, 'standalone-src', 'kytin-certifier');
+    fs.mkdirSync(path.join(standaloneSrcRoot, 'z3', 'lib'), { recursive: true });
+    fs.writeFileSync(
+      path.join(standaloneSrcRoot, target.binaryName),
+      '#!/usr/bin/env sh\necho "kytin-certifier 0.3.3 standalone"\n',
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      path.join(standaloneSrcRoot, 'z3', 'lib', 'libz3.4.13.dylib'),
+      'fake-z3-dylib-bytes',
+      { mode: 0o755 },
+    );
+    fs.symlinkSync('libz3.4.13.dylib', path.join(standaloneSrcRoot, 'z3', 'lib', 'libz3.dylib'));
+
+    const standaloneTarGz = path.join(tmpDir, 'standalone-bundle.tar.gz');
+    execFileSync('tar', ['-czf', standaloneTarGz, '-C', path.join(tmpDir, 'standalone-src'), 'kytin-certifier'], {
+      stdio: 'ignore',
+    });
+    const standaloneSha = computeBufferSha256Hex(fs.readFileSync(standaloneTarGz));
+    fs.writeFileSync(
+      `${standaloneTarGz}.sha256`,
+      `${standaloneSha}  ${path.basename(standaloneTarGz)}\n`,
+      'utf8',
+    );
+
+    const standaloneHome = path.join(tmpDir, 'standalone-home');
+    fs.mkdirSync(standaloneHome, { recursive: true });
+    const standaloneIo = createBufferedCliIo({
+      cwd: tmpDir,
+      homedir: standaloneHome,
+      platform: 'darwin',
+      arch: 'arm64',
+      env: { KYTIN_HOME: path.join(standaloneHome, '.kytin') },
+    });
+    const standaloneExit = await runKytinCli(
+      ['engine', 'install', '--air-gap', '--from-archive', standaloneTarGz, '--json'],
+      standaloneIo,
+      overrides,
+    );
+    assert.equal(standaloneExit, 0);
+    const expectedStandaloneExe = path.join(
+      standaloneHome,
+      '.kytin',
+      'runtime',
+      'kytin-certifier',
+      target.binaryName,
+    );
+    assert.equal(fs.existsSync(expectedStandaloneExe), true);
+    assert.equal(
+      fs.existsSync(path.join(standaloneHome, '.kytin', 'runtime', 'kytin-certifier', 'z3', 'lib', 'libz3.4.13.dylib')),
+      true,
+    );
+    assert.equal(
+      fs.lstatSync(path.join(standaloneHome, '.kytin', 'runtime', 'kytin-certifier', 'z3', 'lib', 'libz3.dylib')).isSymbolicLink(),
+      true,
+    );
+
+    const resolvedStandalone = resolveSidecarBinary({
+      platform: 'darwin',
+      arch: 'arm64',
+      homedir: standaloneHome,
+      env: { KYTIN_HOME: path.join(standaloneHome, '.kytin') },
+    });
+    assert.ok(resolvedStandalone);
+    assert.equal(resolvedStandalone.source, 'managed');
+    assert.equal(resolvedStandalone.resolvedPath, expectedStandaloneExe);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

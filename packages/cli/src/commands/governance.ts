@@ -254,7 +254,7 @@ export async function runRulesCommand(
               invariant_id: blk.id,
               rule: serializeResinWireRule(blk),
               commit: true,
-              provider: 'mock',
+              provider: 'deterministic',
             });
             lockedCount += 1;
           }

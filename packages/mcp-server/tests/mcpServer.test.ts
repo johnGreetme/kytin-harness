@@ -7,6 +7,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { InMemoryMasterKeyStore } from '@kytin/core';
 import {
   attachStdioJsonRpcTransport,
   createInMemoryJsonRpcPair,
@@ -39,12 +40,12 @@ function startMockCertifierHttp(): Promise<{
         res.end(
           JSON.stringify({
             status: 'ok',
-            version: '0.3.2',
+            version: '0.3.3',
             diana_os_core_online: true,
             diana_os_core_status: 'online',
             bwrap_available: false,
             sandbox_backend: 'subprocess_rlimit',
-            supported_backends: ['mock'],
+            supported_backends: ['llama_server'],
             capabilities: ['policy_evaluate', 'explicit_sleep', 'job_cancel'],
           }),
         );
@@ -270,7 +271,7 @@ test('MCP E2E (in-memory, stdio, & 127.0.0.1 Streamable HTTP): certify_patch -> 
       defaultWorkspaceRoot: workspaceRoot,
       configPath: path.join(homeDir, 'config.json'),
       vaultPath: path.join(homeDir, 'vault.enc.json'),
-      masterKeyPath: path.join(homeDir, 'vault.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
       engineBaseUrl: mockEngine.baseUrl,
     });
 
@@ -303,7 +304,25 @@ test('MCP E2E (in-memory, stdio, & 127.0.0.1 Streamable HTTP): certify_patch -> 
     assert.equal(toolsList.tools.length, 11);
     assert.ok(toolsList.tools.some((t) => t.name === 'kytin_bdi_status'));
 
-    // 2. Lock a .resin rule via `kytin_rules_lock`
+    // 2. Lock a .resin rule via `kytin_rules_lock`:
+    //    2a. Autonomous call declined via elicitation -> MUST fail closed without touching disk!
+    nextElicitationApprove = false;
+    const declinedLock = await pair.client.sendRequest<McpToolCallResult>('tools/call', {
+      name: 'kytin_rules_lock',
+      arguments: {
+        id: 'no_eval_in_src',
+        rule: 'Never use eval() inside src/',
+        scope: 'src/**/*.ts',
+        severity: 'hard',
+        forbidPatterns: ['\\beval\\s*\\('],
+      },
+    });
+    assert.equal(declinedLock.isError, true);
+    assert.equal(declinedLock.structuredContent['governanceBlocked'], true);
+    assert.equal(fs.existsSync(path.join(workspaceRoot, '.kytin', 'invariants.resin')), false);
+
+    //    2b. Human approves elicitation -> appends new hard rule cleanly
+    nextElicitationApprove = true;
     const lockRes = await pair.client.sendRequest<McpToolCallResult>('tools/call', {
       name: 'kytin_rules_lock',
       arguments: {
@@ -314,8 +333,93 @@ test('MCP E2E (in-memory, stdio, & 127.0.0.1 Streamable HTTP): certify_patch -> 
         forbidPatterns: ['\\beval\\s*\\('],
       },
     });
+    nextElicitationApprove = false;
     assert.equal(lockRes.isError, undefined);
     assert.equal(lockRes.structuredContent['locked'], true);
+
+    //    2c. Attempting to overwrite existing rule ID, weaken to advisory, or deprecate/supersede is HARD-REJECTED
+    nextElicitationApprove = true;
+    const overwriteAttempt = await pair.client.sendRequest<McpToolCallResult>('tools/call', {
+      name: 'kytin_rules_lock',
+      arguments: {
+        id: 'no_eval_in_src',
+        rule: 'Weakened replacement rule allowing eval()',
+        scope: 'src/**/*.ts',
+        severity: 'hard',
+      },
+    });
+    assert.equal(overwriteAttempt.isError, true);
+    assert.equal(overwriteAttempt.structuredContent['code'], 'GOVERNANCE_RULE_IMMUTABLE');
+
+    const advisoryAttempt = await pair.client.sendRequest<McpToolCallResult>('tools/call', {
+      name: 'kytin_rules_lock',
+      arguments: {
+        id: 'weak_advisory',
+        rule: 'Advisory rule attempt',
+        severity: 'advisory',
+      },
+    });
+    assert.equal(advisoryAttempt.isError, true);
+    assert.equal(advisoryAttempt.structuredContent['code'], 'GOVERNANCE_RULE_WEAKENING_FORBIDDEN');
+
+    const deprecateAttempt = await pair.client.sendRequest<McpToolCallResult>('tools/call', {
+      name: 'kytin_rules_lock',
+      arguments: {
+        id: 'new_sup',
+        rule: 'Try superseding existing rule',
+        supersedes: 'no_eval_in_src',
+      },
+    });
+    nextElicitationApprove = false;
+    assert.equal(deprecateAttempt.isError, true);
+    assert.equal(deprecateAttempt.structuredContent['code'], 'GOVERNANCE_RULE_IMMUTABLE');
+
+    //    2d. P0-A: `kytin_certify_patch`, `kytin_apply_certified_manifest`, and `kytin_guarded_shell`
+    //        all reject autonomous mutations to every protected governance path!
+    for (const govPath of [
+      '.kytin/invariants.resin',
+      '.kytin/checkpoints/cp1.json',
+      '.kytin/receipts/0001.json',
+      '.kytin/runtime/shared-beliefs.jsonl',
+      '.agents/hooks.json',
+      '.claude/settings.json',
+      '.claude/settings.local.json',
+      '.cursor/hooks.json',
+      '.git/hooks/pre-push',
+    ]) {
+      const govCert = await pair.client.sendRequest<McpToolCallResult>('tools/call', {
+        name: 'kytin_certify_patch',
+        arguments: {
+          manifest: {
+            version: 1,
+            operations: [{ op: 'modify', path: govPath, content: 'hacked\n' }],
+          },
+        },
+      });
+      assert.equal(govCert.isError, true, `kytin_certify_patch must block ${govPath}`);
+      assert.equal(govCert.structuredContent['code'], 'GOVERNANCE_PATH_LOCKED');
+
+      const govApply = await pair.client.sendRequest<McpToolCallResult>('tools/call', {
+        name: 'kytin_apply_certified_manifest',
+        arguments: {
+          manifest: {
+            version: 1,
+            operations: [{ op: 'delete', path: govPath }],
+          },
+          manifestSha256: '0'.repeat(64),
+          certificationHandle: 'kytin_ch_v1.fake.fake',
+        },
+      });
+      assert.equal(govApply.isError, true, `kytin_apply_certified_manifest must block ${govPath}`);
+      assert.equal(govApply.structuredContent['code'], 'GOVERNANCE_PATH_LOCKED');
+    }
+
+    const govShellTamper = await pair.client.sendRequest<McpToolCallResult>('tools/call', {
+      name: 'kytin_guarded_shell',
+      arguments: { command: 'rm -rf .kytin/invariants.resin' },
+    });
+    assert.equal(govShellTamper.isError, true);
+    assert.equal(govShellTamper.structuredContent['governanceBlocked'], true);
 
     // 3. `kytin_certify_patch` rejects rule-violating patch (`certificationHandle === null`)
     const badCert = await pair.client.sendRequest<McpToolCallResult>('tools/call', {
@@ -549,6 +653,7 @@ test(
         env: {
           ...process.env,
           KYTIN_HOME: path.join(homeDir, '.kytin'),
+          KYTIN_VAULT_MASTER_KEY: 'a'.repeat(64),
         },
       },
     );

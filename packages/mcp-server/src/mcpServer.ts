@@ -12,14 +12,17 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   appendKytinLiveEvent,
+  assertNotProtectedGovernancePath,
   assertOutboundUrlAllowed,
   BeliefLedger,
   buildManifestDiff,
   classifyShellCommand,
   computeManifestSha256,
   computeResinRuleFingerprint,
+  detectShellGovernanceTampering,
   evaluateResinPredicates,
   getSharedBeliefStatus,
+  GovernanceSelfTamperingError,
   GuardedShellExecutor,
   KytinCheckpointService,
   KytinEngineClient,
@@ -35,7 +38,6 @@ import {
   recordSharedFalsification,
   recordSharedResolution,
   renderManifestUnifiedDiff,
-  resolveWorkspacePath,
   sanitizeResinIdentifier,
   serializeResinWireRule,
   ShellWriteGateBypassError,
@@ -44,6 +46,8 @@ import {
   verifyReceiptLedger,
   WorktreeMergeGate,
   WorktreeSupervisor,
+  WriteGateGovernanceLockError,
+  type IKytinMasterKeyStore,
   type IPreApplyDiagnosticChecker,
   type KytinSidecarSupervisorOptions,
   type PatchManifest,
@@ -72,7 +76,7 @@ import {
 
 export const KYTIN_MCP_DEFAULT_PROTOCOL_VERSION = '2026-07-28';
 export const KYTIN_MCP_SERVER_NAME = 'kytin-harness';
-export const KYTIN_MCP_SERVER_VERSION = '0.3.0';
+export const KYTIN_MCP_SERVER_VERSION = '0.3.1';
 
 export interface McpToolDefinition {
   readonly name: string;
@@ -91,6 +95,7 @@ export interface KytinMcpServerOptions {
   readonly configPath?: string;
   readonly vaultPath?: string;
   readonly masterKeyPath?: string;
+  readonly masterKeyStore?: IKytinMasterKeyStore;
   readonly routingStore?: KytinRoutingConfigStore;
   readonly secretVault?: KytinSecretVault;
   readonly vramMonitor?: KytinVramMonitor;
@@ -208,7 +213,7 @@ export const KYTIN_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'kytin_rules_lock',
     description:
-      'Locks a project rule (with optional forbid_pattern, require_pattern, forbid_import, and expr predicates) into Certified U and .kytin/invariants.resin.',
+      'Non-destructively appends a brand-new hard invariant block to .kytin/invariants.resin ONLY after explicit out-of-loop human confirmation (MCP elicitation). Never overwrites, weakens, supersedes, or deletes existing rules; direct rule edits must be performed by a human via CLI/UI.',
     inputSchema: {
       type: 'object',
       required: ['rule'],
@@ -228,7 +233,7 @@ export const KYTIN_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'kytin_rules_sync',
     description:
-      'Synchronizes .kytin/invariants.resin bidirectionally with Certified U, locking pending local rules and importing remote rules.',
+      'Synchronizes local .kytin/invariants.resin rules into Certified U (read-only on disk unless explicit human MCP elicitation approves importing remote-only rules).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -388,7 +393,8 @@ export class KytinMcpServer {
       options.secretVault ??
       new KytinSecretVault({
         storagePath: options.vaultPath ?? path.join(kytinHome, 'vault.enc.json'),
-        masterKeyPath: options.masterKeyPath ?? path.join(kytinHome, 'vault.master.key'),
+        legacyMasterKeyPath: options.masterKeyPath ?? path.join(kytinHome, 'vault.master.key'),
+        ...(options.masterKeyStore ? { masterKeyStore: options.masterKeyStore } : {}),
       });
     this.receiptSigner = new KytinReceiptLedgerSigner({ secretVault: this.secretVault });
     this.vramMonitor = options.vramMonitor ?? new KytinVramMonitor();
@@ -441,7 +447,6 @@ export class KytinMcpServer {
       this._managedSupervisor = new KytinSidecarSupervisor({
         host: '127.0.0.1',
         port: 0,
-        llmBackend: 'mock',
         skipInitialSleep: true,
         dataRoot: this._tempDataRoot,
         discoveryHooks: this._discoveryHooks,
@@ -568,9 +573,9 @@ export class KytinMcpServer {
         case 'kytin_rules_list':
           return await this._toolRulesList(args);
         case 'kytin_rules_lock':
-          return await this._toolRulesLock(args);
+          return await this._toolRulesLock(args, peer);
         case 'kytin_rules_sync':
-          return await this._toolRulesSync(args);
+          return await this._toolRulesSync(args, peer);
         case 'kytin_guarded_shell':
           return await this._toolGuardedShell(args, peer);
         case 'kytin_worktree_manage':
@@ -608,39 +613,75 @@ export class KytinMcpServer {
     const wsId = deriveWorkspaceId(workspaceRoot);
     const manifest = this._resolveManifestFromParams(args, workspaceRoot);
 
-    // Confinement & pre-snapshot originals
+    // Confinement, Self-Tampering Governance Lock & pre-snapshot originals
     const originals = new Map<string, string | null>();
     const candidateFiles: Array<{ path: string; content: string }> = [];
 
-    for (const op of manifest.operations) {
-      const absSrc = resolveWorkspacePath(op.path, workspaceRoot, {
-        forbidGitInternal: true,
-        context: 'mcp:kytin_certify_patch',
-      });
-      if (!originals.has(op.path)) {
-        originals.set(op.path, fs.existsSync(absSrc) ? fs.readFileSync(absSrc, 'utf8') : null);
-      }
-      if (op.op === 'rename' && op.newPath) {
-        const absDst = resolveWorkspacePath(op.newPath, workspaceRoot, {
-          forbidGitInternal: true,
-          context: 'mcp:kytin_certify_patch',
-        });
-        if (!originals.has(op.newPath)) {
+    try {
+      for (const op of manifest.operations) {
+        const safeSrc = assertNotProtectedGovernancePath(
+          op.path,
+          workspaceRoot,
+          'mcp:kytin_certify_patch',
+        );
+        if (!originals.has(op.path)) {
           originals.set(
-            op.newPath,
-            fs.existsSync(absDst) ? fs.readFileSync(absDst, 'utf8') : null,
+            op.path,
+            fs.existsSync(safeSrc.absPath) ? fs.readFileSync(safeSrc.absPath, 'utf8') : null,
           );
         }
-        candidateFiles.push({
-          path: op.newPath,
-          content: op.content ?? originals.get(op.path) ?? '',
-        });
-      } else if (op.op === 'create' || op.op === 'modify') {
-        candidateFiles.push({
-          path: op.path,
-          content: op.content ?? '',
-        });
+        if (op.op === 'rename' && op.newPath) {
+          const safeDst = assertNotProtectedGovernancePath(
+            op.newPath,
+            workspaceRoot,
+            'mcp:kytin_certify_patch',
+          );
+          if (!originals.has(op.newPath)) {
+            originals.set(
+              op.newPath,
+              fs.existsSync(safeDst.absPath) ? fs.readFileSync(safeDst.absPath, 'utf8') : null,
+            );
+          }
+          candidateFiles.push({
+            path: op.newPath,
+            content: op.content ?? originals.get(op.path) ?? '',
+          });
+        } else if (op.op === 'create' || op.op === 'modify') {
+          candidateFiles.push({
+            path: op.path,
+            content: op.content ?? '',
+          });
+        }
       }
+    } catch (err) {
+      if (err instanceof GovernanceSelfTamperingError) {
+        appendKytinLiveEvent(workspaceRoot, {
+          source: 'mcp',
+          engineState: 'blocked',
+          failingJaw: 3,
+          summary: `Self-Tampering Lock blocked MCP certification on ${err.targetPath}`,
+          violation: {
+            invariantId: 'kytin_governance_lock',
+            file: err.targetPath,
+            line: 1,
+            rule: err.message,
+            predicateKind: 'governance_lock',
+          },
+        });
+        return makeToolResult(
+          {
+            verdict: 'UNSAT',
+            reason: 'GOVERNANCE_PATH_LOCKED',
+            code: err.code,
+            governanceBlocked: true,
+            targetPath: err.targetPath,
+            error: err.message,
+            certificationHandle: null,
+          },
+          true,
+        );
+      }
+      throw err;
     }
 
     const manifestSha256 = await computeManifestSha256(manifest);
@@ -777,7 +818,7 @@ export class KytinMcpServer {
       );
     }
 
-    // 3. Engine `evaluatePolicy` (G(pi) + Z3 CBF) & `certifyJob`
+    // 3. Engine `evaluatePolicy` (CBF-constrained deterministic policy controller G(pi)) & `certifyJob`
     const client = await this._getEngineClient();
     const vramMargins = await this.vramMonitor.buildCbfCustomMargins();
 
@@ -786,7 +827,7 @@ export class KytinMcpServer {
         invariant_id: blk.id,
         rule: serializeResinWireRule(blk),
         commit: true,
-        provider: 'mock',
+        provider: 'deterministic',
       });
     }
 
@@ -812,7 +853,7 @@ export class KytinMcpServer {
       patch: unifiedDiff || `# manifest ${manifestSha256}`,
       ...(typeof args['sandboxCode'] === 'string' ? { sandbox_code: args['sandboxCode'] } : {}),
       custom_margins: vramMargins,
-      provider: 'mock',
+      provider: 'deterministic',
     });
 
     const vScore = certJob.viability?.viability_v ?? policyEval.viability.v_score;
@@ -896,6 +937,52 @@ export class KytinMcpServer {
   ): Promise<McpToolCallResult> {
     const workspaceRoot = this._resolveWorkspaceRoot(args['workspaceRoot']);
     const manifest = this._resolveManifestFromParams(args, workspaceRoot);
+
+    try {
+      for (const op of manifest.operations) {
+        assertNotProtectedGovernancePath(
+          op.path,
+          workspaceRoot,
+          'mcp:kytin_apply_certified_manifest',
+        );
+        if (op.op === 'rename' && op.newPath) {
+          assertNotProtectedGovernancePath(
+            op.newPath,
+            workspaceRoot,
+            'mcp:kytin_apply_certified_manifest',
+          );
+        }
+      }
+    } catch (err) {
+      if (err instanceof GovernanceSelfTamperingError || err instanceof WriteGateGovernanceLockError) {
+        const targetPath = err.targetPath;
+        appendKytinLiveEvent(workspaceRoot, {
+          source: 'mcp',
+          engineState: 'blocked',
+          failingJaw: 3,
+          summary: `Self-Tampering Lock blocked MCP apply on ${targetPath}`,
+          violation: {
+            invariantId: 'kytin_governance_lock',
+            file: targetPath,
+            line: 1,
+            rule: err.message,
+            predicateKind: 'governance_lock',
+          },
+        });
+        return makeToolResult(
+          {
+            applied: false,
+            code: 'GOVERNANCE_PATH_LOCKED',
+            governanceBlocked: true,
+            targetPath,
+            error: err.message,
+          },
+          true,
+        );
+      }
+      throw err;
+    }
+
     const requestedSha = String(
       args['manifestSha256'] ?? args['manifest_sha256'] ?? '',
     )
@@ -1074,11 +1161,40 @@ export class KytinMcpServer {
     });
   }
 
-  private async _toolRulesLock(args: Record<string, unknown>): Promise<McpToolCallResult> {
+  private async _toolRulesLock(
+    args: Record<string, unknown>,
+    peer: JsonRpcPeer,
+  ): Promise<McpToolCallResult> {
     const workspaceRoot = this._resolveWorkspaceRoot(args['workspaceRoot']);
     const rawRule = typeof args['rule'] === 'string' ? args['rule'].trim() : '';
     if (!rawRule) {
       return makeToolResult({ locked: false, error: 'Non-empty `rule` is required.' }, true);
+    }
+
+    if (args['deprecated'] === true || args['supersedes'] !== undefined) {
+      return makeToolResult(
+        {
+          locked: false,
+          code: 'GOVERNANCE_RULE_IMMUTABLE',
+          governanceBlocked: true,
+          error:
+            'Autonomous deprecation or supersession of .kytin/invariants.resin rules over MCP is forbidden. Edit .kytin/invariants.resin directly via human CLI (`kytin rules`) or editor UI.',
+        },
+        true,
+      );
+    }
+
+    if (args['severity'] === 'advisory') {
+      return makeToolResult(
+        {
+          locked: false,
+          code: 'GOVERNANCE_RULE_WEAKENING_FORBIDDEN',
+          governanceBlocked: true,
+          error:
+            'MCP `kytin_rules_lock` only accepts non-destructive `severity: "hard"` rules after explicit human confirmation. Edit .kytin/invariants.resin directly via human CLI/UI for advisory rules.',
+        },
+        true,
+      );
     }
 
     const id = sanitizeResinIdentifier(
@@ -1086,12 +1202,29 @@ export class KytinMcpServer {
     );
     const resinPath = path.join(workspaceRoot, '.kytin', 'invariants.resin');
     const existingSource = fs.existsSync(resinPath) ? fs.readFileSync(resinPath, 'utf8') : '';
+    const parsedExisting = parseResinFile(existingSource);
+    const alreadyExists =
+      parsedExisting.blocks.some((b) => b.id === id) ||
+      (parsedExisting.declaredBlocks ?? []).some((b) => b.id === id);
+
+    if (alreadyExists) {
+      return makeToolResult(
+        {
+          locked: false,
+          code: 'GOVERNANCE_RULE_IMMUTABLE',
+          governanceBlocked: true,
+          invariantId: id,
+          error: `Kytin Self-Tampering Lock refused to overwrite existing invariant "${id}" in .kytin/invariants.resin. MCP callers cannot replace, weaken, or erase existing rules; modify rules directly via human CLI/UI.`,
+        },
+        true,
+      );
+    }
 
     const nextSource = upsertResinInvariant(existingSource, {
       id,
       rule: rawRule,
       scope: typeof args['scope'] === 'string' ? args['scope'] : null,
-      severity: args['severity'] === 'advisory' ? 'advisory' : 'hard',
+      severity: 'hard',
       forbidPatterns: Array.isArray(args['forbidPatterns'])
         ? (args['forbidPatterns'] as string[])
         : undefined,
@@ -1113,6 +1246,66 @@ export class KytinMcpServer {
       );
     }
 
+    if (!this._clientSupportsElicitation) {
+      return makeToolResult(
+        {
+          locked: false,
+          approvalRequired: true,
+          code: 'GOVERNANCE_HUMAN_CONFIRMATION_REQUIRED',
+          governanceBlocked: true,
+          invariantId: id,
+          error:
+            'Modifying .kytin/invariants.resin over MCP requires explicit out-of-loop human confirmation (MCP `elicitation/create`). Use `kytin rules` CLI or the editor UI to lock or edit rules directly.',
+        },
+        true,
+      );
+    }
+
+    try {
+      const elicitResp = await peer.sendRequest<{
+        action?: string;
+        content?: { approve?: boolean };
+      }>('elicitation/create', {
+        message: `Kytin Governance Confirmation Required:\nAppend new hard rule [${id}] to .kytin/invariants.resin?\nRule: ${rawRule}\nWorkspace: ${workspaceRoot}`,
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            approve: {
+              type: 'boolean',
+              title: `Append hard rule [${id}] to .kytin/invariants.resin`,
+              description: rawRule,
+            },
+          },
+          required: ['approve'],
+        },
+      });
+      if (elicitResp?.action !== 'accept' || elicitResp.content?.approve !== true) {
+        return makeToolResult(
+          {
+            locked: false,
+            denied: true,
+            code: 'GOVERNANCE_HUMAN_CONFIRMATION_DENIED',
+            governanceBlocked: true,
+            invariantId: id,
+            error: 'Human declined appending rule to .kytin/invariants.resin.',
+          },
+          true,
+        );
+      }
+    } catch {
+      return makeToolResult(
+        {
+          locked: false,
+          denied: true,
+          code: 'GOVERNANCE_HUMAN_CONFIRMATION_DENIED',
+          governanceBlocked: true,
+          invariantId: id,
+          error: 'MCP elicitation failed or timed out; refusing autonomous .resin mutation.',
+        },
+        true,
+      );
+    }
+
     fs.mkdirSync(path.dirname(resinPath), { recursive: true });
     fs.writeFileSync(resinPath, nextSource, 'utf8');
 
@@ -1124,7 +1317,6 @@ export class KytinMcpServer {
         invariant_id: id,
         rule: serializeResinWireRule(block),
         commit: true,
-        provider: 'mock',
       });
       committedToEngine = locked.committed;
     } catch {
@@ -1140,7 +1332,10 @@ export class KytinMcpServer {
     });
   }
 
-  private async _toolRulesSync(args: Record<string, unknown>): Promise<McpToolCallResult> {
+  private async _toolRulesSync(
+    args: Record<string, unknown>,
+    peer: JsonRpcPeer,
+  ): Promise<McpToolCallResult> {
     const workspaceRoot = this._resolveWorkspaceRoot(args['workspaceRoot']);
     const wsId = deriveWorkspaceId(workspaceRoot);
     const resinPath = path.join(workspaceRoot, '.kytin', 'invariants.resin');
@@ -1169,7 +1364,6 @@ export class KytinMcpServer {
             invariant_id: blk.id,
             rule: serializeResinWireRule(blk),
             commit: true,
-            provider: 'mock',
           });
           lockedCount += 1;
         }
@@ -1177,23 +1371,52 @@ export class KytinMcpServer {
     }
 
     let updatedSource = source;
-    let importedCount = 0;
+    let pendingImportCount = 0;
     for (const entry of report.entries) {
       if (entry.state === 'remote_only') {
         const inv = remote.invariants.find((r) => r.invariant_id === entry.id);
-        if (inv && !inv.superseded_by) {
+        const existsLocally =
+          parsed.blocks.some((b) => b.id === entry.id) ||
+          (parsed.declaredBlocks ?? []).some((b) => b.id === entry.id);
+        if (inv && !inv.superseded_by && !existsLocally) {
           updatedSource = upsertResinInvariant(updatedSource, {
             id: inv.invariant_id,
             rule: inv.statement,
           });
-          importedCount += 1;
+          pendingImportCount += 1;
         }
       }
     }
 
-    if (importedCount > 0) {
-      fs.mkdirSync(path.dirname(resinPath), { recursive: true });
-      fs.writeFileSync(resinPath, updatedSource, 'utf8');
+    let importedCount = 0;
+    if (pendingImportCount > 0) {
+      if (!this._clientSupportsElicitation) {
+        return makeToolResult({
+          synced: true,
+          lockedCount,
+          importedCount: 0,
+          pendingRemoteOnlyCount: pendingImportCount,
+          path: resinPath,
+          note: 'Skipped autonomous disk write to .kytin/invariants.resin; run `kytin rules sync` in CLI to import remote rules.',
+        });
+      }
+      const elicitResp = await peer
+        .sendRequest<{ action?: string; content?: { approve?: boolean } }>('elicitation/create', {
+          message: `Approve importing ${pendingImportCount} Certified U rule(s) into .kytin/invariants.resin?`,
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              approve: { type: 'boolean', title: 'Approve non-destructive rule import' },
+            },
+            required: ['approve'],
+          },
+        })
+        .catch(() => null);
+      if (elicitResp?.action === 'accept' && elicitResp.content?.approve === true) {
+        fs.mkdirSync(path.dirname(resinPath), { recursive: true });
+        fs.writeFileSync(resinPath, updatedSource, 'utf8');
+        importedCount = pendingImportCount;
+      }
     }
 
     return makeToolResult({
@@ -1220,6 +1443,22 @@ export class KytinMcpServer {
 
     if (!command) {
       return makeToolResult({ executed: false, error: 'Non-empty `command` is required.' }, true);
+    }
+
+    const tamperedGovernanceTarget = detectShellGovernanceTampering(command);
+    if (tamperedGovernanceTarget) {
+      return makeToolResult(
+        {
+          executed: false,
+          tier: 'hard_forbidden',
+          code: 'GOVERNANCE_PATH_LOCKED',
+          governanceBlocked: true,
+          targetPath: tamperedGovernanceTarget,
+          error: `Kytin Self-Tampering Lock blocked shell command targeting protected governance path "${tamperedGovernanceTarget}".`,
+          command,
+        },
+        true,
+      );
     }
 
     let classification;

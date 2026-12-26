@@ -3,8 +3,8 @@
  *
  * Guarantees:
  *   1. Supports `proposeAgentStep` (alias `proposeStep`) and conversational `streamChatTurn`
- *      across `gemini`, `claude`, `grok`, `llama_server`, `vllm`, and `mock` (plus custom
- *      OpenAI-compatible BYOK endpoints).
+ *      across `gemini`, `claude`, `grok`, `llama_server`, `vllm`, and offline `deterministic`
+ *      (plus custom OpenAI-compatible BYOK endpoints).
  *   2. Enforces `assertOutboundUrlAllowed` (Strict Air-Gap Lock) BEFORE every network call.
  *   3. Decrypts BYOK keys strictly from `KytinSecretVault` and scrubs secrets from all
  *      streaming deltas, parsed responses, and thrown errors via `redactSecretValue`.
@@ -112,7 +112,7 @@ const DEFAULT_MODELS: Record<ProviderChoice, string> = {
   grok: 'grok-3',
   llama_server: 'qwen2.5-coder-7b-instruct',
   vllm: 'Qwen/Qwen2.5-Coder-7B-Instruct',
-  mock: 'kytin-mock-proposer',
+  deterministic: 'kytin-deterministic-proposer',
 };
 
 const ALL_BDI_TOOL_NAMES: readonly BdiToolName[] = [
@@ -1052,7 +1052,10 @@ export class ProposerRelay {
       throw createAbortError('ProposerRelay request was aborted.');
     }
 
-    if (!SUPPORTED_LLM_BACKENDS.includes(request.provider)) {
+    if (
+      !SUPPORTED_LLM_BACKENDS.includes(request.provider) &&
+      request.provider !== 'deterministic'
+    ) {
       throw new ProposerRelayError(`Unsupported proposer provider "${String(request.provider)}".`);
     }
 
@@ -1060,7 +1063,7 @@ export class ProposerRelay {
     const streamId = request.streamId?.trim() || (onDelta ? `proposer-step-${stepIndex}` : '');
     const streamingEnabled = Boolean(onDelta || request.streamId);
 
-    if (request.provider === 'mock' && !request.providerBaseUrl) {
+    if (request.provider === 'deterministic' && !request.providerBaseUrl) {
       const mockOut = this._synthesizeDeterministicMockStep(request);
       if (streamingEnabled && onDelta && streamId) {
         const serialized = JSON.stringify(mockOut);
@@ -1607,7 +1610,10 @@ export class ProposerRelay {
       );
     }
 
-    if (!SUPPORTED_LLM_BACKENDS.includes(request.provider)) {
+    if (
+      !SUPPORTED_LLM_BACKENDS.includes(request.provider) &&
+      request.provider !== 'deterministic'
+    ) {
       throw new ProposerRelayError(`Unsupported proposer provider "${String(request.provider)}".`);
     }
 
@@ -1618,7 +1624,7 @@ export class ProposerRelay {
     const probeExecutor = executeProbeTool ?? this._defaultProbeExecutor;
     const accumulatedProbeOutputs: ChatProbeToolOutput[] = [...(request.probeOutputs ?? [])];
 
-    if (!(request.provider === 'mock' && !request.providerBaseUrl)) {
+    if (!(request.provider === 'deterministic' && !request.providerBaseUrl)) {
       assertOutboundUrlAllowed(
         this._resolveProviderTargetBaseUrl(request.provider, request.providerBaseUrl),
         this._getAirGapConfig?.(),
@@ -1698,7 +1704,7 @@ export class ProposerRelay {
     const streamId = request.streamId?.trim() || `chat-${request.mode}-${probeRoundIndex}`;
     const streamingEnabled = Boolean(onDelta || request.streamId);
 
-    if (request.provider === 'mock' && !request.providerBaseUrl) {
+    if (request.provider === 'deterministic' && !request.providerBaseUrl) {
       const hasProbeDriver = Boolean(request.allowReadOnlyProbes === true);
       const mockRes = this._synthesizeDeterministicMockChatTurn(request, hasProbeDriver);
       if (streamingEnabled && onDelta) {

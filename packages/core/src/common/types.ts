@@ -32,12 +32,12 @@ export const KYTIN_HERO_SUBHEADING =
 // ---------------------------------------------------------------------------
 
 export type ProviderChoice =
+  | 'deterministic'
   | 'llama_server'
   | 'vllm'
   | 'gemini'
   | 'claude'
-  | 'grok'
-  | 'mock';
+  | 'grok';
 
 export type KytinProviderId = ProviderChoice;
 
@@ -49,7 +49,6 @@ export const SUPPORTED_LLM_BACKENDS: readonly ProviderChoice[] = Object.freeze([
   'gemini',
   'claude',
   'grok',
-  'mock',
 ] as const);
 
 export const CLOUD_BYOK_PROVIDERS: readonly CloudBYOKProvider[] = Object.freeze([

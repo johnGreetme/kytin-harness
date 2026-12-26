@@ -14,11 +14,12 @@ Kytin separates its formal verification engine, universal editor/CLI harness, an
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
 │ 1. kytin-certifier  ("The Law")                                         │
-│    • Frozen neuro-symbolic verification kernel (v0.3.1 wire contract)   │
-│    • Z3 SMT solver, discrete-time Control Barrier Functions (CBF),      │
-│      Expected Free Energy G(π) policy ranking, & isolated sandbox       │
-│    • Distributed publicly as a stripped Nuitka native machine-code      │
-│      binary (zero raw .py or .wasm files shipped in kytin-harness)      │
+│    • Grounded verification kernel (v0.3.3 wire contract)                │
+│    • Narrow grounded Z3 safety envelopes (typed numeric/VRAM/FSM bounds),│
+│      discrete-time Control Barrier Functions (CBF), CBF-constrained     │
+│      deterministic policy controller G(π), & isolated sandbox           │
+│    • Distributed publicly as a stripped Nuitka --standalone native      │
+│      directory bundle (zero raw .py or .wasm files in kytin-harness)    │
 └───────────────────────────────────▲─────────────────────────────────────┘
                                     │ 127.0.0.1 HTTP + W3C SSE
                                     │ ConfigDict(extra="forbid")
@@ -64,12 +65,13 @@ Kytin separates its formal verification engine, universal editor/CLI harness, an
      - **Key 1 (Symbolic + CBF):** `solver_verdict === 'SAT'`, `cbf_admissible === true`, `viability_v >= 0`
      - **Key 2 (Empirical):** `empirical_verified === true` (0 counterexamples)
      - **Key 3 (Zero Tension):** `residual_tension === 0.0`
-   - **Pre-Apply `.resin` Predicate Lock:** Evaluates deterministic `forbid_pattern`, `require_pattern`, `forbid_import`, and `expr` predicates in `.kytin/invariants.resin` before mutating disk (`WriteGateResinPredicateError`).
+   - **Unified Self-Tampering Governance Lock (`governanceGuard.ts`):** Blocks autonomous writes, deletes, renames, or shell tampering targeting `.kytin/invariants.resin`, `.kytin/checkpoints/**`, `.kytin/receipts/**`, `.kytin/runtime/**`, agent hook configs, and `.git/**` across `WriteGateInterceptor`, MCP tools, and `PreToolUse` hooks (zero `node:crypto` on the `kytin hook-eval` fast path).
+   - **Pre-Apply `.resin` Predicate Lock:** Evaluates deterministic structural predicates (`forbid_pattern`, `require_pattern`, `forbid_import`, `forbid_layer_import`, `forbid_secret_literal`, `max_lines`) and fail-closed grounded `expr` bounds (`RESIN_UNGROUNDED_EXPR`) in `.kytin/invariants.resin` before mutating disk (`WriteGateResinPredicateError`).
    - **Pre-Apply Diagnostic State-Lock:** Runs `IPreApplyDiagnosticChecker` before mutating disk and refuses edits introducing net new compiler/LSP errors (`WriteGateDiagnosticLockError`).
    - **All-or-Nothing Atomic Apply & Checkpoints:** Captures pre-flight byte snapshots into `.kytin/checkpoints/<receipt_id>.json` and rolls back in reverse order on any mid-apply failure.
 
 4. **Tamper-Evident Ed25519 Audit Ledger & Vaulted Secrets:**
-   - All BYOK API keys and the device Ed25519 signing private key are encrypted at rest inside `KytinSecretVault` (`node:crypto` AES-256-GCM + OS keychain hook / `scrypt` local key derivation) and stripped recursively from config, session, and receipt JSON.
+   - All BYOK API keys and the device Ed25519 signing private key are encrypted at rest inside `KytinSecretVault` (`node:crypto` AES-256-GCM) with master-key custody backed by `vscode.SecretStorage` in the extension or stdin-only OS Keychain (`OsKeychainMasterKeyStore`) in CLI/MCP, failing closed in headless environments unless `KYTIN_VAULT_MASTER_KEY` is provided. Secrets are stripped recursively from config, session, and receipt JSON.
    - Every applied manifest appends an Ed25519-signed, SHA-256 hash-chained `SignedReceiptEnvelope` (`prevReceiptSha256` starting at `"GENESIS"`) verified offline via `verifyReceiptLedger`.
 
 5. **3-Tier `ShellGuard`, 4-Lock Worktree Merge Gate, VRAM Governance & Air-Gap Lock:**

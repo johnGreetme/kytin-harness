@@ -15,8 +15,9 @@ export const KYTIN_PLAIN_GLOSSARY = Object.freeze({
   certified_u: {
     label: 'Locked Rules',
     plainText:
-      'Project rules that Kytin checks mathematically before any AI edit is allowed to touch your files.',
-    technicalNote: 'Certified U invariants & .resin predicates verified before WriteGate release.',
+      'Project rules that Kytin enforces deterministically before any AI edit is allowed to touch your files.',
+    technicalNote:
+      'Deterministic .resin structural predicates + narrow grounded Z3 safety envelopes verified before WriteGate release.',
   },
   viability: {
     label: 'Safety Margin',
@@ -34,7 +35,7 @@ export const KYTIN_PLAIN_GLOSSARY = Object.freeze({
     label: 'Next Step',
     plainText:
       'How Kytin chooses the safest next move—reading files first, refining a draft, or preparing a verified edit.',
-    technicalNote: 'Expected Free Energy G(pi) policy ranking.',
+    technicalNote: 'CBF-constrained deterministic policy controller G(pi) ranking.',
   },
   edit_approval: {
     label: 'Edit Approval',
@@ -70,13 +71,14 @@ export const KYTIN_PLAIN_GLOSSARY = Object.freeze({
     label: 'Your Models & API Keys',
     plainText:
       'Use $0 local models or connect your own Gemini, Claude, Grok, or OpenAI-compatible keys encrypted at rest.',
-    technicalNote: 'AES-256-GCM / OS keychain vault; raw keys are stripped from all configs and logs.',
+    technicalNote:
+      'AES-256-GCM vault backed by VS Code SecretStorage or stdin OS Keychain; raw keys are stripped from all configs and logs.',
   },
   verification_engine: {
     label: 'Verification Engine',
     plainText:
-      'Proves rules and runs isolated checks on every AI edit before files on disk can be modified.',
-    technicalNote: 'Compiled native kytin-certifier loopback sidecar.',
+      'Checks grounded Z3 safety margins and runs isolated sandbox checks on every AI edit before files on disk can be modified.',
+    technicalNote: 'Compiled native kytin-certifier --standalone loopback sidecar.',
   },
   audit_ledger: {
     label: 'Signed Audit Ledger',

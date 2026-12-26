@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   computeManifestSha256,
+  InMemoryMasterKeyStore,
   KytinCheckpointService,
   KytinReceiptLedgerSigner,
   KytinSecretVault,
@@ -53,12 +54,12 @@ function startMockCertifierHttpServer(): Promise<{
         res.end(
           JSON.stringify({
             status: 'ok',
-            version: '0.3.2',
+            version: '0.3.3',
             diana_os_core_online: true,
             diana_os_core_status: 'online',
             bwrap_available: false,
             sandbox_backend: 'subprocess_rlimit',
-            supported_backends: ['mock', 'llama_server', 'gemini', 'claude', 'grok', 'vllm'],
+            supported_backends: ['llama_server', 'gemini', 'claude', 'grok', 'vllm'],
             capabilities: ['policy_evaluate', 'explicit_sleep', 'job_cancel'],
           }),
         );
@@ -246,6 +247,7 @@ test('kytin --help displays locked hero slogan/subheading & kytin init 4-step wi
       configPath,
       vaultPath,
       masterKeyPath,
+      masterKeyStore: new InMemoryMasterKeyStore(),
       engineBaseUrl: mockServer.baseUrl,
     });
     assert.equal(initCode, 0);
@@ -309,10 +311,12 @@ test('kytin verify-ledger, rules check|sync|export, doctor --json, sleep, worktr
     execFileSync('git', ['add', '.'], { cwd: workspaceDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'init'], { cwd: workspaceDir, stdio: 'ignore' });
 
+    const sharedKeyStore = new InMemoryMasterKeyStore();
     const overrides = {
       configPath: path.join(homeDir, '.kytin', 'config.json'),
       vaultPath: path.join(homeDir, '.kytin', 'vault.enc.json'),
       masterKeyPath: path.join(homeDir, '.kytin', 'vault.master.key'),
+      masterKeyStore: sharedKeyStore,
       engineBaseUrl: mockServer.baseUrl,
     };
 
@@ -349,6 +353,7 @@ test('kytin verify-ledger, rules check|sync|export, doctor --json, sleep, worktr
     const vault = new KytinSecretVault({
       storagePath: overrides.vaultPath,
       masterKeyPath: overrides.masterKeyPath,
+      masterKeyStore: sharedKeyStore,
     });
     const signer = new KytinReceiptLedgerSigner({ secretVault: vault });
     const nodeFs = new NodeKytinFs();

@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   evaluateAgentPreToolUse,
+  InMemoryMasterKeyStore,
   KytinCheckpointService,
   KytinSecretVault,
   NodeKytinFs,
@@ -52,10 +53,12 @@ test('kytin bdi status, kytin bdi clear-pivot, unconfigured-provider guard on ky
       'utf8',
     );
 
+    const sharedKeyStore = new InMemoryMasterKeyStore();
     const overrides = {
       configPath: path.join(homeDir, '.kytin', 'config.json'),
       vaultPath: path.join(homeDir, '.kytin', 'vault.enc.json'),
       masterKeyPath: path.join(homeDir, '.kytin', 'vault.key'),
+      masterKeyStore: sharedKeyStore,
     };
 
     // 1. Trigger 2 consecutive PreToolUse violations -> active COURAGE_PIVOT streak
@@ -113,18 +116,19 @@ test('kytin bdi status, kytin bdi clear-pivot, unconfigured-provider guard on ky
     const secretVault = new KytinSecretVault({
       storagePath: overrides.vaultPath,
       masterKeyPath: overrides.masterKeyPath,
+      masterKeyStore: sharedKeyStore,
     });
     let stepSeq = 0;
     const mockFixRuntime: IKytinBdiRuntime = {
       async health() {
         return {
           status: 'ok',
-          version: '0.3.2',
+          version: '0.3.3',
           diana_os_core_online: true,
           diana_os_core_status: 'online',
           bwrap_available: false,
           sandbox_backend: 'subprocess_rlimit',
-          supported_backends: ['mock'],
+          supported_backends: ['llama_server'],
           capabilities: ['policy_evaluate'],
         };
       },

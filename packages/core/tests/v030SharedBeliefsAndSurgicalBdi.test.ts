@@ -13,6 +13,7 @@ import {
   computeResinRuleFingerprint,
   evaluateAgentPreToolUse,
   getSharedBeliefStatus,
+  InMemoryMasterKeyStore,
   isProtectedGovernancePath,
   KytinCheckpointService,
   KytinSecretVault,
@@ -60,12 +61,12 @@ function makeMockRuntime(
     async health() {
       return {
         status: 'ok',
-        version: '0.3.2',
+        version: '0.3.3',
         diana_os_core_online: true,
         diana_os_core_status: 'online',
         bwrap_available: false,
         sandbox_backend: 'subprocess_rlimit',
-        supported_backends: ['mock', 'llama_server', 'gemini', 'claude', 'grok', 'vllm'],
+        supported_backends: ['llama_server', 'gemini', 'claude', 'grok', 'vllm'],
         capabilities: ['policy_evaluate', 'explicit_sleep', 'job_cancel'],
       };
     },
@@ -676,7 +677,7 @@ test('Milestone 2.2: ProposerRelay schema field ordering (reasoning before toolC
   try {
     const vault = new KytinSecretVault({
       storagePath: path.join(tmpDir, 'vault.enc.json'),
-      masterKeyPath: path.join(tmpDir, 'vault.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
     });
     vault.setProviderKey('gemini', 'AIzaSyTestGeminiKey12345678901234567890');
     vault.setProviderKey('claude', 'sk-ant-TestClaudeKey12345678901234567890');

@@ -8,6 +8,7 @@ import {
   assertOutboundUrlAllowed,
   evaluateResinPredicates,
   HOST_VRAM_HEADROOM_MARGIN_KEY,
+  InMemoryMasterKeyStore,
   KytinSecretVault,
   KytinVramMonitor,
   markResinInvariantDeprecated,
@@ -23,17 +24,17 @@ import {
   type SleepRequest,
 } from '../src/index.js';
 
-test('.resin parser validates predicates (forbid_pattern, require_pattern, forbid_import, expr), 1-based diagnostics, cycles, [deprecated], and Certified U sync', () => {
+test('.resin parser validates grounded expr & structural predicates, fails closed on ungrounded expr (RESIN_UNGROUNDED_EXPR), checks 1-based diagnostics, cycles, [deprecated], and Certified U sync', () => {
   const validSource = [
     '# Project Sovereign Invariants',
     'invariant no_overdraft {',
     '  scope: "src/ledger/**/*.ts"',
     '  severity: hard',
-    '  rule: "Account balance must never become negative"',
+    '  rule: "Account modules must be compact, non-empty, and free of eval/vm"',
     '  forbid_pattern: ["\\\\beval\\\\s*\\\\(", "dangerouslyBypass"]',
     '  require_pattern: "export\\\\s+"',
     '  forbid_import: ["node:vm", "child_process"]',
-    '  expr: "balance >= 0 && overdraft == false && !(debt > limit)"',
+    '  expr: "line_count <= 20 && is_empty == false && file_path != \\"src/ledger/forbidden.ts\\""',
     '}',
     '',
     '[deprecated]',
@@ -54,20 +55,28 @@ test('.resin parser validates predicates (forbid_pattern, require_pattern, forbi
   assert.deepEqual(blk.forbidPatterns, ['\\beval\\s*\\(', 'dangerouslyBypass']);
   assert.deepEqual(blk.requirePatterns, ['export\\s+']);
   assert.deepEqual(blk.forbidImports, ['node:vm', 'child_process']);
-  assert.equal(blk.expr, 'balance >= 0 && overdraft == false && !(debt > limit)');
+  assert.equal(
+    blk.expr,
+    'line_count <= 20 && is_empty == false && file_path != "src/ledger/forbidden.ts"',
+  );
 
-  // Wire serialization round-trips expr cleanly inside rule string without extra wire keys
+  // Wire serialization round-trips grounded expr cleanly inside rule string without extra wire keys
   const wireRule = serializeResinWireRule(blk);
   const unpacked = parseResinWireRule(wireRule);
-  assert.equal(unpacked.rule, 'Account balance must never become negative');
-  assert.equal(unpacked.expr, 'balance >= 0 && overdraft == false && !(debt > limit)');
+  assert.equal(
+    unpacked.rule,
+    'Account modules must be compact, non-empty, and free of eval/vm',
+  );
+  assert.equal(
+    unpacked.expr,
+    'line_count <= 20 && is_empty == false && file_path != "src/ledger/forbidden.ts"',
+  );
 
-  // evaluateResinPredicates skips [deprecated] legacy_limit, checks scope, patterns, imports, and expr
+  // evaluateResinPredicates skips [deprecated] legacy_limit, checks scope, patterns, imports, and grounded expr
   const passingViolations = evaluateResinPredicates(parsed, [
     {
       filePath: 'src/ledger/account.ts',
       content: 'export function credit(balance: number): number {\n  return balance + 10;\n}\n',
-      vars: { balance: 50, overdraft: false, debt: 0, limit: 100 },
     },
     {
       // Out-of-scope file ignores src/ledger/**/*.ts predicates
@@ -79,9 +88,8 @@ test('.resin parser validates predicates (forbid_pattern, require_pattern, forbi
 
   const failingViolations = evaluateResinPredicates(parsed, [
     {
-      filePath: 'src/ledger/bad.ts',
+      filePath: 'src/ledger/forbidden.ts',
       content: 'import { exec } from "child_process";\nconst x = eval("2");\n',
-      vars: { balance: -10, overdraft: false, debt: 0, limit: 100 },
     },
   ]);
   const violatedKinds = new Set(failingViolations.map((v) => v.predicateKind));
@@ -89,6 +97,62 @@ test('.resin parser validates predicates (forbid_pattern, require_pattern, forbi
   assert.equal(violatedKinds.has('require_pattern'), true);
   assert.equal(violatedKinds.has('forbid_import'), true);
   assert.equal(violatedKinds.has('expr'), true);
+
+  // P2: Ungrounded `expr` identifiers MUST fail closed at parse time with RESIN_UNGROUNDED_EXPR
+  // AND fail closed at evaluation time instead of silently passing!
+  const ungroundedResin = parseResinFile(
+    [
+      'invariant fake_domain_expr {',
+      '  scope: "src/**/*.ts"',
+      '  severity: hard',
+      '  rule: "Ungrounded domain variable without declaration"',
+      '  expr: "balance >= 0"',
+      '}',
+    ].join('\n'),
+  );
+  assert.equal(ungroundedResin.valid, false);
+  assert.equal(ungroundedResin.diagnostics[0]?.code, 'RESIN_UNGROUNDED_EXPR');
+  assert.equal(ungroundedResin.diagnostics[0]?.startLineNumber, 5);
+
+  const constOnlyResin = parseResinFile(
+    'invariant tautology_expr {\n  rule: "Tautology"\n  expr: "1 == 1"\n}\n',
+  );
+  assert.equal(constOnlyResin.valid, false);
+  assert.equal(constOnlyResin.diagnostics[0]?.code, 'RESIN_UNGROUNDED_EXPR');
+
+  // Direct programmatic evaluateResinPredicates call with an unbound expr variable ALSO fails closed!
+  const directUnboundViolations = evaluateResinPredicates(
+    [
+      {
+        id: 'direct_ungrounded',
+        scope: 'src/**/*.ts',
+        rule: 'Must fail closed when expr variable is unbound',
+        expr: 'unbound_balance >= 0',
+      },
+    ],
+    [{ filePath: 'src/app.ts', content: 'export const x = 1;\n' }],
+  );
+  assert.equal(directUnboundViolations.length, 1);
+  assert.equal(directUnboundViolations[0]?.predicateKind, 'expr');
+
+  // Explicit typed domain variables work when groundedVars + file.vars are both supplied
+  const domainGrounded = parseResinFile(
+    'invariant explicit_domain {\n  scope: "src/**/*.ts"\n  rule: "Explicitly grounded balance"\n  expr: "balance >= 0"\n}\n',
+    { groundedVars: { balance: 'number' } },
+  );
+  assert.equal(domainGrounded.valid, true);
+  assert.equal(
+    evaluateResinPredicates(domainGrounded, [
+      { filePath: 'src/app.ts', content: 'export const x = 1;\n', vars: { balance: 25 } },
+    ]).length,
+    0,
+  );
+  assert.equal(
+    evaluateResinPredicates(domainGrounded, [
+      { filePath: 'src/app.ts', content: 'export const x = 1;\n', vars: { balance: -5 } },
+    ]).length,
+    1,
+  );
 
   // Invalid regex, invalid expr, duplicate IDs, and supersession cycles report accurate 1-based line/column diagnostics
   const brokenSource = [
@@ -319,7 +383,7 @@ test('Strict Air-Gap Lock blocks all non-loopback / non-allowlisted-LAN egress i
     let fetchInvocations = 0;
     const vault = new KytinSecretVault({
       storagePath: path.join(tmpDir, 'vault.enc.json'),
-      masterKeyPath: path.join(tmpDir, 'vault.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
     });
     vault.setProviderKey('claude', 'sk-ant-airgapTestKey123456789');
 

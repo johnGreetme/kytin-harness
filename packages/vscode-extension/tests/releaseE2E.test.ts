@@ -18,6 +18,8 @@ import {
   computeManifestSha256,
   evaluateAgentPreToolUse,
   getSharedBeliefStatus,
+  InMemoryMasterKeyStore,
+  KytinSecretVault,
   KytinSidecarSupervisor,
   KytinWriteGateInterceptor,
   ProposerRelay,
@@ -51,6 +53,7 @@ import {
   createTriLockIconSvg,
   createVsCodeLspDiagnosticBridge,
   formatKytinStatusBar,
+  InMemoryExtensionSecretStorage,
   InMemoryGlobalState,
   KytinExtensionController,
   mapCoreEventsToTriLockState,
@@ -65,6 +68,7 @@ import {
   renderSettingsWebviewHtml,
   renderSidebarWebviewHtml,
   resolveMcpElicitationApproval,
+  SecretStorageMasterKeyStore,
   TRI_LOCK_JAW_PATH_D,
   TRI_LOCK_STAGE_CSS,
   VirtualDomDocument,
@@ -111,12 +115,12 @@ function startMockCertifierHttp(): Promise<{
         res.end(
           JSON.stringify({
             status: 'ok',
-            version: '0.3.2',
+            version: '0.3.3',
             diana_os_core_online: true,
             diana_os_core_status: 'online',
             bwrap_available: false,
             sandbox_backend: 'subprocess_rlimit',
-            supported_backends: ['mock', 'llama_server'],
+            supported_backends: ['llama_server'],
             capabilities: ['policy_evaluate', 'explicit_sleep', 'job_cancel'],
           }),
         );
@@ -348,6 +352,7 @@ test('Fresh-Profile E2E 1 & 2: Auto-launch 4-step Onboarding -> encrypted BYOK (
     const configPath = path.join(configDir, 'config.json');
     const vaultPath = path.join(configDir, 'secrets.vault');
     const masterKeyPath = path.join(configDir, 'vault.key');
+    const sharedMasterKeyStore = new InMemoryMasterKeyStore();
     const globalState = new InMemoryGlobalState();
 
     const controller = new KytinExtensionController({
@@ -357,6 +362,7 @@ test('Fresh-Profile E2E 1 & 2: Auto-launch 4-step Onboarding -> encrypted BYOK (
       configPath,
       vaultPath,
       masterKeyPath,
+      masterKeyStore: sharedMasterKeyStore,
       engineBaseUrl: mockEngine.baseUrl,
     });
 
@@ -465,6 +471,7 @@ test('Fresh-Profile E2E 1 & 2: Auto-launch 4-step Onboarding -> encrypted BYOK (
       configPath,
       vaultPath,
       masterKeyPath,
+      masterKeyStore: sharedMasterKeyStore,
       engineBaseUrl: mockEngine.baseUrl,
     });
 
@@ -742,11 +749,11 @@ test('Fresh-Profile E2E 4: `kytin ci-gate` exits 1 on a `.resin` `forbid_pattern
     });
 
     const badReportPath = path.join(tmpDir, 'bad-report.json');
-    const badIo = createBufferedCliIo({ cwd: repoDir });
+    const badIo = createBufferedCliIo({ cwd: repoDir, homedir: tmpDir });
     const badExit = await runKytinCli(
       ['ci-gate', '--base-ref', 'main', '--json-out', badReportPath],
       badIo,
-      { engineBaseUrl: mockEngine.baseUrl },
+      { engineBaseUrl: mockEngine.baseUrl, masterKeyStore: new InMemoryMasterKeyStore() },
     );
     assert.equal(badExit, 1, 'ci-gate must exit 1 on .resin predicate violation');
 
@@ -775,11 +782,11 @@ test('Fresh-Profile E2E 4: `kytin ci-gate` exits 1 on a `.resin` `forbid_pattern
     execFileSync('git', ['commit', '-m', 'Fix violation'], { cwd: repoDir, stdio: 'ignore' });
 
     const goodReportPath = path.join(tmpDir, 'good-report.json');
-    const goodIo = createBufferedCliIo({ cwd: repoDir });
+    const goodIo = createBufferedCliIo({ cwd: repoDir, homedir: tmpDir });
     const goodExit = await runKytinCli(
       ['ci-gate', '--base-ref', 'main', '--json-out', goodReportPath],
       goodIo,
-      { engineBaseUrl: mockEngine.baseUrl },
+      { engineBaseUrl: mockEngine.baseUrl, masterKeyStore: new InMemoryMasterKeyStore() },
     );
     assert.equal(goodExit, 0, 'ci-gate must exit 0 once .resin violations are fixed');
     const goodReport = JSON.parse(fs.readFileSync(goodReportPath, 'utf8')) as { passed: boolean };
@@ -814,6 +821,7 @@ test('Fresh-Profile E2E 5: MCP `kytin_certify_patch` -> `kytin_apply_certified_m
       configPath: path.join(configDir, 'config.json'),
       vaultPath: path.join(configDir, 'secrets.vault'),
       masterKeyPath: path.join(configDir, 'vault.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
       engineBaseUrl: mockEngine.baseUrl,
     });
 
@@ -1184,6 +1192,10 @@ test('Fresh-Profile E2E 6 & 7: ACP v1 (`initialize` -> `session/new` -> `session
     // 6. ACP v1 `initialize` -> `session/new` -> `session/prompt` -> `session/close` (0% VRAM sleep)
     acpAgent = new KytinAcpAgent({
       defaultWorkspaceRoot: workspaceRoot,
+      configPath: path.join(configDir, 'acp-config.json'),
+      vaultPath: path.join(configDir, 'acp-secrets.vault'),
+      masterKeyPath: path.join(configDir, 'acp-vault.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
       engineBaseUrl: mockEngine.baseUrl,
       bdiRuntime: mockRuntime,
     });
@@ -1237,6 +1249,7 @@ test('Fresh-Profile E2E 6 & 7: ACP v1 (`initialize` -> `session/new` -> `session
       configPath: path.join(configDir, 'config.json'),
       vaultPath: path.join(configDir, 'secrets.vault'),
       masterKeyPath: path.join(configDir, 'vault.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
       engineBaseUrl: mockEngine.baseUrl,
     });
     controller.secretVault.setProviderKey('gemini', 'sk-airgap-cloud-key-123456');
@@ -1306,9 +1319,12 @@ test(
     const supervisor = new KytinSidecarSupervisor({
       host: '127.0.0.1',
       port: 0,
-      llmBackend: 'mock',
       skipInitialSleep: true,
       dataRoot: sidecarDataDir,
+      discoveryHooks: {
+        homedir: tmpDir,
+        env: { ...process.env, KYTIN_HOME: path.join(tmpDir, '.kytin') },
+      },
     });
 
     try {
@@ -1330,6 +1346,7 @@ test(
         configPath: path.join(configDir, 'config.json'),
         vaultPath: path.join(configDir, 'secrets.vault'),
         masterKeyPath: path.join(configDir, 'vault.key'),
+        masterKeyStore: new InMemoryMasterKeyStore(),
         engineBaseUrl: baseUrl,
       });
 
@@ -1504,6 +1521,7 @@ test('Compiled CommonJS dist/extension.cjs activates cleanly in VS Code / Antigr
     await cjsExports.activate({
       extensionPath: extRoot,
       globalState: new InMemoryGlobalState(),
+      secrets: new InMemoryExtensionSecretStorage(),
       subscriptions,
     });
 
@@ -1619,6 +1637,7 @@ test('v0.3.0 Sidebar COURAGE PIVOT Card: unconfigured provider hint -> 1-Click A
       configPath: path.join(configDir, 'config.json'),
       vaultPath: path.join(configDir, 'secrets.vault'),
       masterKeyPath: path.join(configDir, 'vault.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
       fetchImpl: async () => {
         throw new Error('ECONNREFUSED');
       },
@@ -1879,6 +1898,7 @@ test('v0.3.0 Sidebar COURAGE PIVOT Card: unconfigured provider hint -> 1-Click A
       configPath: path.join(configDir, 'config.json'),
       vaultPath: path.join(configDir, 'secrets.vault'),
       masterKeyPath: path.join(configDir, 'vault.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
       bdiRuntime: mockAutoFixRuntime,
     });
     assert.equal(configuredController.isProposerConfigured(), true);
@@ -1930,6 +1950,68 @@ test('v0.3.0 Sidebar COURAGE PIVOT Card: unconfigured provider hint -> 1-Click A
     const cleared = configuredController.clearViolationPivot('src/worker.ts');
     assert.equal(cleared.clearedCount, 1);
     assert.equal(getSharedBeliefStatus(workspaceRoot).pivotActive, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('P0-B VS Code SecretStorageMasterKeyStore: generates master key with zero keyfile on disk and migrates + unlinks legacy vault.master.key after verified decryption', async () => {
+  const tmpDir = makeTempDir('kytin-secret-storage-keystore-');
+  try {
+    // 1. Fresh initialization stores 64-hex master key in ExtensionContext.secrets with zero disk keyfile
+    const freshSecrets = new InMemoryExtensionSecretStorage();
+    const freshVaultPath = path.join(tmpDir, 'fresh', 'vault.enc.json');
+    const freshLegacyKeyPath = path.join(tmpDir, 'fresh', 'vault.master.key');
+    const freshStore = await SecretStorageMasterKeyStore.initialize(freshSecrets, {
+      legacyMasterKeyPath: freshLegacyKeyPath,
+      vaultStoragePath: freshVaultPath,
+    });
+    assert.equal(freshStore.migratedLegacyKeyfile, false);
+    assert.match(freshStore.getMasterKeyHex() ?? '', /^[0-9a-f]{64}$/);
+    assert.equal(fs.existsSync(freshLegacyKeyPath), false);
+
+    // 2. Legacy `~/.kytin/vault.master.key` + existing encrypted `vault.enc.json`:
+    //    migrates into ExtensionContext.secrets, verifies existing entries decrypt, and unlinks keyfile!
+    const legacyDir = path.join(tmpDir, 'legacy');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    const legacyKeyPath = path.join(legacyDir, 'vault.master.key');
+    const legacyVaultPath = path.join(legacyDir, 'vault.enc.json');
+    const legacyHex = 'c3'.repeat(32);
+    fs.writeFileSync(legacyKeyPath, `${legacyHex}\n`, { mode: 0o600 });
+
+    const seedVault = new KytinSecretVault({
+      storagePath: legacyVaultPath,
+      masterKeyPath: legacyKeyPath,
+      allowInsecureKeyfile: true,
+      onWarning: () => {},
+    });
+    seedVault.setProviderKey('claude', 'sk-ant-legacy-secret-9988776655443322');
+    const pubPemBefore = seedVault.getOrCreateDeviceEd25519Keypair().publicKeyPem;
+    assert.equal(fs.existsSync(legacyKeyPath), true);
+    assert.equal(fs.existsSync(legacyVaultPath), true);
+
+    const migratedSecrets = new InMemoryExtensionSecretStorage();
+    const migratedStore = await SecretStorageMasterKeyStore.initialize(migratedSecrets, {
+      legacyMasterKeyPath: legacyKeyPath,
+      vaultStoragePath: legacyVaultPath,
+    });
+    assert.equal(migratedStore.migratedLegacyKeyfile, true);
+    assert.equal(migratedStore.getMasterKeyHex(), legacyHex);
+    assert.equal(fs.existsSync(legacyKeyPath), false, 'Legacy vault.master.key must be unlinked');
+
+    const postMigrationVault = new KytinSecretVault({
+      storagePath: legacyVaultPath,
+      masterKeyPath: legacyKeyPath,
+      masterKeyStore: migratedStore,
+    });
+    assert.equal(
+      postMigrationVault.resolveProviderKey('claude'),
+      'sk-ant-legacy-secret-9988776655443322',
+    );
+    assert.equal(
+      postMigrationVault.getOrCreateDeviceEd25519Keypair().publicKeyPem,
+      pubPemBefore,
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

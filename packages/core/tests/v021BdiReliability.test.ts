@@ -9,6 +9,7 @@ import {
   buildUserPromptPayload,
   computeManifestSha256,
   InMemoryKytinFs,
+  InMemoryMasterKeyStore,
   KytinCheckpointService,
   KytinSecretVault,
   KytinWriteGateInterceptor,
@@ -79,12 +80,12 @@ function createV021MockRuntime(overrides: Partial<IKytinBdiRuntime> = {}): IKyti
   return {
     health: async () => ({
       status: 'ok',
-      version: '0.3.2',
+      version: '0.3.3',
       diana_os_core_online: true,
       diana_os_core_status: 'online',
       bwrap_available: false,
       sandbox_backend: 'subprocess_rlimit',
-      supported_backends: ['mock', 'llama_server', 'gemini', 'claude', 'grok', 'vllm'],
+      supported_backends: ['llama_server', 'gemini', 'claude', 'grok', 'vllm'],
       capabilities: ['policy_evaluate', 'explicit_sleep', 'job_cancel'],
     }),
     listInvariants: async (workspaceId) => ({
@@ -399,7 +400,7 @@ test('Fix 1A: ProposerStepRequest receives bounded secret-scrubbed excerpts for 
   try {
     const vault = new KytinSecretVault({
       storagePath: path.join(tmpVaultDir, 'vault.enc.json'),
-      masterKeyPath: path.join(tmpVaultDir, 'vault.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
     });
     vault.setProviderKey('claude', 'sk-ant-api03-secretkeyvalue999999999999');
     let sentBody = '';

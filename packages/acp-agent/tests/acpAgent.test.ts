@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   computeManifestSha256,
+  InMemoryMasterKeyStore,
   verifyReceiptLedger,
   type CertifierStreamEvent,
   type EvaluatePolicyResponse,
@@ -49,12 +50,12 @@ test('ACP v1 E2E JSON-RPC: initialize (terminal auth) -> session/new -> set_conf
     const mockRuntime: IKytinBdiRuntime = {
       health: async () => ({
         status: 'ok',
-        version: '0.3.2',
+        version: '0.3.3',
         diana_os_core_online: true,
         diana_os_core_status: 'online',
         bwrap_available: false,
         sandbox_backend: 'subprocess_rlimit',
-        supported_backends: ['mock', 'llama_server'],
+        supported_backends: ['llama_server'],
         capabilities: ['policy_evaluate', 'explicit_sleep', 'job_cancel'],
       }),
       listInvariants: async (wsId) => ({
@@ -293,6 +294,7 @@ test('ACP v1 E2E JSON-RPC: initialize (terminal auth) -> session/new -> set_conf
       configPath: path.join(homeDir, 'config.json'),
       vaultPath: path.join(homeDir, 'vault.enc.json'),
       masterKeyPath: path.join(homeDir, 'vault.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
       bdiRuntime: mockRuntime,
     });
     // Seed a BYOK key and verify ACP config options NEVER leak the raw secret!
@@ -505,6 +507,7 @@ test(
         env: {
           ...process.env,
           KYTIN_HOME: path.join(homeDir, '.kytin'),
+          KYTIN_VAULT_MASTER_KEY: 'a'.repeat(64),
         },
       },
     );

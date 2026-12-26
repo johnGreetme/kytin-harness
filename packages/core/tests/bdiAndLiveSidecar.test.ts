@@ -8,6 +8,7 @@ import {
   BeliefLedger,
   computeManifestSha256,
   InMemoryKytinFs,
+  InMemoryMasterKeyStore,
   KytinActiveJobCoordinator,
   KytinCheckpointService,
   KytinReceiptLedgerSigner,
@@ -83,12 +84,12 @@ function createBaseMockRuntime(overrides: Partial<IKytinBdiRuntime> = {}): IKyti
   return {
     health: async () => ({
       status: 'ok',
-      version: '0.3.2',
+      version: '0.3.3',
       diana_os_core_online: true,
       diana_os_core_status: 'online',
       bwrap_available: false,
       sandbox_backend: 'subprocess_rlimit',
-      supported_backends: ['mock', 'llama_server', 'gemini', 'claude', 'grok', 'vllm'],
+      supported_backends: ['llama_server', 'gemini', 'claude', 'grok', 'vllm'],
       capabilities: ['policy_evaluate', 'explicit_sleep', 'job_cancel'],
     }),
     listInvariants: async (workspaceId) => ({
@@ -275,14 +276,14 @@ test('BdiOrchestrator enforces Ask read-only probes, Plan invariant cross-check,
       enabled: true,
       probeRoute: { provider: 'gemini', modelId: 'gemini-2.5-flash' },
       reviseRoute: { provider: 'claude', modelId: 'claude-sonnet-4-20250514' },
-      defaultRoute: { provider: 'mock', modelId: 'mock-v1' },
+      defaultRoute: { provider: 'deterministic', modelId: 'deterministic-v1' },
     };
     assert.equal(resolvePolicyRoute(splitRouting, 'EPISTEMIC_PROBE').provider, 'gemini');
     assert.equal(resolvePolicyRoute(splitRouting, 'SYMBOLIC_REVISE').provider, 'claude');
 
     const vault = new KytinSecretVault({
       storagePath: path.join(tmpDir, 'vault.enc.json'),
-      masterKeyPath: path.join(tmpDir, 'vault.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
     });
     const signer = new KytinReceiptLedgerSigner({ secretVault: vault });
     const checkpoints = new KytinCheckpointService({
@@ -558,12 +559,16 @@ test(
   { skip: process.env['KYTIN_LIVE_SIDECAR'] !== '1' },
   async () => {
     const tmpDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'kytin-live-sidecar-data-'));
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kytin-live-sidecar-home-'));
     const supervisor = new KytinSidecarSupervisor({
       host: '127.0.0.1',
       port: 0,
-      llmBackend: 'mock',
       skipInitialSleep: true,
       dataRoot: tmpDataRoot,
+      discoveryHooks: {
+        homedir: tmpHome,
+        env: { ...process.env, KYTIN_HOME: path.join(tmpHome, '.kytin') },
+      },
     });
 
     try {
@@ -593,7 +598,7 @@ test(
         declarations: ['(declare-const balance Int)'],
         formal_hint: '(>= balance 0)',
         commit: true,
-        provider: 'mock',
+        provider: 'deterministic',
       });
       assert.equal(locked.workspace_id, wsId);
       assert.equal(locked.committed, true);
@@ -622,7 +627,7 @@ test(
           declarations: ['(declare-const balance Int)'],
           target_state: '(= balance 100)',
           sandbox_code: 'balance = 100\nassert balance >= 0\n',
-          provider: 'mock',
+          provider: 'deterministic',
         },
         {
           onEvent: (ev) => sseEvents.push(ev),
@@ -646,7 +651,7 @@ test(
         declarations: ['(declare-const balance Int)'],
         target_state: '(= balance 50)',
         sandbox_code: 'balance = 50\nassert balance >= 0\n',
-        provider: 'mock',
+        provider: 'deterministic',
       });
       const cancelled = await client.cancelJob(wsId, jobToCancel.job_id, {
         reason: 'live_test_cancel',

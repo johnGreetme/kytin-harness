@@ -7,6 +7,7 @@ import {
   BeliefLedger,
   computeManifestSha256,
   InMemoryKytinFs,
+  InMemoryMasterKeyStore,
   KytinCheckpointService,
   KytinReceiptLedgerSigner,
   KytinSecretVault,
@@ -15,6 +16,7 @@ import {
   verifyReceiptLedger,
   WriteGateBlockedError,
   WriteGateDiagnosticLockError,
+  WriteGateGovernanceLockError,
   WriteGateResinPredicateError,
   type IKytinFs,
   type PatchManifest,
@@ -134,20 +136,74 @@ test('WriteGate enforces Three-Key receipt checks, SHA-256 tamper lock, and work
     (err: unknown) => err instanceof WriteGateBlockedError && err.code === 'DIGEST_MISMATCH',
   );
 
-  // 7. Workspace traversal & .git/ internal mutation blocked
-  const gitEscapeManifest: PatchManifest = {
+  // 7. Workspace traversal & protected governance / .git internal mutation blocked
+  const traversalManifest: PatchManifest = {
     version: 1,
-    operations: [{ op: 'create', path: '.git/hooks/pre-commit', content: '#!/bin/sh\n' }],
+    operations: [{ op: 'create', path: '../outside/escape.ts', content: 'export const bad = 1;\n' }],
   };
   await assert.rejects(
     async () =>
       writeGate.applyCertifiedManifest(
-        gitEscapeManifest,
-        await makeCertifiedReceipt(gitEscapeManifest),
+        traversalManifest,
+        await makeCertifiedReceipt(traversalManifest),
         root,
       ),
     (err: unknown) => err instanceof WriteGateBlockedError && err.code === 'WORKSPACE_ESCAPE',
   );
+
+  for (const protectedPath of [
+    '.kytin/invariants.resin',
+    '.kytin/extra.resin',
+    '.kytin/checkpoints/cp_001.json',
+    '.kytin/receipts/0001_rcpt.json',
+    '.kytin/runtime/shared-beliefs.jsonl',
+    '.agents/hooks.json',
+    '.claude/settings.json',
+    '.claude/settings.local.json',
+    '.cursor/hooks.json',
+    '.git/config',
+    '.git/hooks/pre-commit',
+  ]) {
+    const createGov: PatchManifest = {
+      version: 1,
+      operations: [{ op: 'create', path: protectedPath, content: 'tampered\n' }],
+    };
+    await assert.rejects(
+      async () =>
+        writeGate.applyCertifiedManifest(createGov, await makeCertifiedReceipt(createGov), root),
+      (err: unknown) =>
+        err instanceof WriteGateGovernanceLockError && err.code === 'GOVERNANCE_PATH_LOCKED',
+      `WriteGate must reject create on protected governance path ${protectedPath}`,
+    );
+
+    const deleteGov: PatchManifest = {
+      version: 1,
+      operations: [{ op: 'delete', path: protectedPath }],
+    };
+    await assert.rejects(
+      async () =>
+        writeGate.applyCertifiedManifest(deleteGov, await makeCertifiedReceipt(deleteGov), root),
+      (err: unknown) =>
+        err instanceof WriteGateGovernanceLockError && err.code === 'GOVERNANCE_PATH_LOCKED',
+      `WriteGate must reject delete on protected governance path ${protectedPath}`,
+    );
+
+    const renameIntoGov: PatchManifest = {
+      version: 1,
+      operations: [{ op: 'rename', path: 'src/math.ts', newPath: protectedPath }],
+    };
+    await assert.rejects(
+      async () =>
+        writeGate.applyCertifiedManifest(
+          renameIntoGov,
+          await makeCertifiedReceipt(renameIntoGov),
+          root,
+        ),
+      (err: unknown) =>
+        err instanceof WriteGateGovernanceLockError && err.code === 'GOVERNANCE_PATH_LOCKED',
+      `WriteGate must reject rename into protected governance path ${protectedPath}`,
+    );
+  }
 
   // Disk untouched across all blocked attempts
   assert.equal(await memFs.readFile(`${root}/src/math.ts`), 'export const x = 1;\n');
@@ -403,7 +459,7 @@ test('WriteGate commits certified multi-file manifest, signs Ed25519 receipt, an
 
     const vault = new KytinSecretVault({
       storagePath: path.join(tmpDir, 'vault.enc.json'),
-      masterKeyPath: path.join(tmpDir, 'vault.key'),
+      masterKeyStore: new InMemoryMasterKeyStore(),
     });
     const signer = new KytinReceiptLedgerSigner({ secretVault: vault });
     const checkpoints = new KytinCheckpointService({

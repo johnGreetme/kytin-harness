@@ -66,16 +66,42 @@ export function resolveEngineTargetPlatform(
   };
 }
 
+export function resolveManagedRuntimeRootDir(
+  platform: NodeJS.Platform,
+  homedir: string,
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  const explicitHome = (env['KYTIN_HOME'] ?? '').trim();
+  if (explicitHome) {
+    return platform === 'win32'
+      ? path.win32.join(explicitHome, 'runtime')
+      : path.join(explicitHome, 'runtime');
+  }
+  if (platform === 'win32') {
+    const localAppData = (env['LOCALAPPDATA'] ?? path.win32.join(homedir, 'AppData', 'Local')).trim();
+    return path.win32.join(localAppData, 'Kytin', 'runtime');
+  }
+  return path.join(homedir, '.kytin', 'runtime');
+}
+
 export function resolveManagedRuntimeBinDir(
   platform: NodeJS.Platform,
   homedir: string,
   env: Readonly<Record<string, string | undefined>>,
 ): string {
-  if (platform === 'win32') {
-    const localAppData = (env['LOCALAPPDATA'] ?? path.win32.join(homedir, 'AppData', 'Local')).trim();
-    return path.win32.join(localAppData, 'Kytin', 'runtime', 'bin');
-  }
-  return path.join(homedir, '.kytin', 'runtime', 'bin');
+  const root = resolveManagedRuntimeRootDir(platform, homedir, env);
+  return platform === 'win32' ? path.win32.join(root, 'bin') : path.join(root, 'bin');
+}
+
+export function resolveManagedRuntimeStandaloneDir(
+  platform: NodeJS.Platform,
+  homedir: string,
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  const root = resolveManagedRuntimeRootDir(platform, homedir, env);
+  return platform === 'win32'
+    ? path.win32.join(root, 'kytin-certifier')
+    : path.join(root, 'kytin-certifier');
 }
 
 export function computeBufferSha256Hex(buf: Uint8Array): string {
@@ -155,38 +181,68 @@ export function createSingleFileTarGzBuffer(entryName: string, content: Uint8Arr
   return zlib.gzipSync(tarBuffer);
 }
 
-export function extractBinaryFromArchiveBuffer(
-  archiveBytes: Buffer,
-  expectedBinaryName: string,
-): Buffer {
-  // Detect gzip magic bytes (0x1f, 0x8b)
+export interface ParsedTarArchiveEntry {
+  readonly path: string;
+  readonly type: 'file' | 'dir' | 'symlink';
+  readonly mode: number;
+  readonly data: Buffer;
+  readonly linkName: string;
+}
+
+function parsePaxRecords(buf: Buffer): Record<string, string> {
+  const out: Record<string, string> = {};
+  const text = buf.toString('utf8');
+  let pos = 0;
+  while (pos < text.length) {
+    const sp = text.indexOf(' ', pos);
+    if (sp === -1) {
+      break;
+    }
+    const len = Number.parseInt(text.slice(pos, sp), 10);
+    if (!Number.isFinite(len) || len <= 0) {
+      break;
+    }
+    const record = text.slice(sp + 1, pos + len - 1);
+    const eq = record.indexOf('=');
+    if (eq !== -1) {
+      out[record.slice(0, eq)] = record.slice(eq + 1);
+    }
+    pos += len;
+  }
+  return out;
+}
+
+export function parseArchiveEntries(archiveBytes: Buffer): {
+  readonly isTar: boolean;
+  readonly rawBinary: Buffer | null;
+  readonly entries: readonly ParsedTarArchiveEntry[];
+} {
   const isGzip =
     archiveBytes.length >= 2 && archiveBytes[0] === 0x1f && archiveBytes[1] === 0x8b;
   const uncompressed = isGzip ? zlib.gunzipSync(archiveBytes) : archiveBytes;
-
-  // Check if uncompressed buffer is a POSIX tar archive ("ustar" at offset 257, or valid octal size)
   const hasUstarMagic =
     uncompressed.length >= 512 &&
     uncompressed.subarray(257, 262).toString('ascii') === 'ustar';
 
   if (!hasUstarMagic) {
-    // Raw standalone executable file
-    return uncompressed;
+    return { isTar: false, rawBinary: uncompressed, entries: [] };
   }
 
+  const entries: ParsedTarArchiveEntry[] = [];
   let offset = 0;
-  let fallbackFirstFile: Buffer | null = null;
+  let pendingPax: Record<string, string> = {};
+  let pendingLongName: string | null = null;
 
   while (offset + 512 <= uncompressed.length) {
     const header = uncompressed.subarray(offset, offset + 512);
-    const isZeroBlock = header.every((b) => b === 0);
-    if (isZeroBlock) {
+    if (header.every((b) => b === 0)) {
       break;
     }
 
     const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
     const rawPrefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
-    const fullName = rawPrefix ? `${rawPrefix}/${rawName}` : rawName;
+    const rawMode = header.subarray(100, 108).toString('ascii').replace(/\0.*$/, '').trim();
+    const rawLink = header.subarray(157, 257).toString('utf8').replace(/\0.*$/, '');
     const typeFlag = header[156] === 0 ? '0' : String.fromCharCode(header[156]!);
     const sizeOctal = header
       .subarray(124, 136)
@@ -197,33 +253,200 @@ export function extractBinaryFromArchiveBuffer(
 
     offset += 512;
     if (!Number.isFinite(size) || size < 0 || offset + size > uncompressed.length) {
-      throw new Error(`Malformed tar archive entry "${fullName}".`);
+      throw new Error(`Malformed tar archive entry "${rawName}".`);
     }
 
-    const fileData = uncompressed.subarray(offset, offset + size);
-    const baseName = path.posix.basename(fullName.replace(/\\/g, '/'));
+    const payload = Buffer.from(uncompressed.subarray(offset, offset + size));
+    offset += Math.ceil(size / 512) * 512;
 
-    if (typeFlag === '0') {
-      if (
-        baseName === expectedBinaryName ||
-        baseName === 'kytin-certifier' ||
-        baseName === 'kytin-certifier.exe'
-      ) {
-        return Buffer.from(fileData);
-      }
-      if (!fallbackFirstFile && size > 0) {
-        fallbackFirstFile = Buffer.from(fileData);
-      }
+    if (typeFlag === 'x' || typeFlag === 'g') {
+      pendingPax = { ...pendingPax, ...parsePaxRecords(payload) };
+      continue;
+    }
+    if (typeFlag === 'L') {
+      pendingLongName = payload.toString('utf8').replace(/\0.*$/, '');
+      continue;
     }
 
-    const paddedSize = Math.ceil(size / 512) * 512;
-    offset += paddedSize;
+    const fullName = (
+      pendingPax['path'] ??
+      pendingLongName ??
+      (rawPrefix ? `${rawPrefix}/${rawName}` : rawName)
+    )
+      .replace(/\\/g, '/')
+      .replace(/^\.\/+/, '')
+      .replace(/^\/+/, '');
+    const linkName = pendingPax['linkpath'] ?? rawLink;
+    pendingPax = {};
+    pendingLongName = null;
+
+    if (
+      !fullName ||
+      path.posix.basename(fullName).startsWith('._') ||
+      fullName.startsWith('__MACOSX/')
+    ) {
+      continue;
+    }
+    if (
+      fullName.split('/').includes('..') ||
+      fullName.endsWith('.py') ||
+      fullName.endsWith('.pyc') ||
+      fullName.endsWith('.wasm')
+    ) {
+      throw new Error(`Forbidden or unsafe archive entry "${fullName}" in engine archive.`);
+    }
+
+    const mode = rawMode ? Number.parseInt(rawMode, 8) : 0o755;
+    if (typeFlag === '5') {
+      entries.push({ path: fullName, type: 'dir', mode, data: Buffer.alloc(0), linkName: '' });
+    } else if (typeFlag === '2') {
+      entries.push({ path: fullName, type: 'symlink', mode, data: Buffer.alloc(0), linkName });
+    } else if (typeFlag === '0') {
+      entries.push({ path: fullName, type: 'file', mode, data: payload, linkName: '' });
+    }
+  }
+
+  return { isTar: true, rawBinary: null, entries };
+}
+
+export function extractBinaryFromArchiveBuffer(
+  archiveBytes: Buffer,
+  expectedBinaryName: string,
+): Buffer {
+  const parsed = parseArchiveEntries(archiveBytes);
+  if (!parsed.isTar && parsed.rawBinary) {
+    return parsed.rawBinary;
+  }
+
+  let fallbackFirstFile: Buffer | null = null;
+  for (const entry of parsed.entries) {
+    if (entry.type !== 'file') {
+      continue;
+    }
+    const baseName = path.posix.basename(entry.path);
+    if (
+      baseName === expectedBinaryName ||
+      baseName === 'kytin-certifier' ||
+      baseName === 'kytin-certifier.exe'
+    ) {
+      return entry.data;
+    }
+    if (!fallbackFirstFile && entry.data.length > 0) {
+      fallbackFirstFile = entry.data;
+    }
   }
 
   if (fallbackFirstFile) {
     return fallbackFirstFile;
   }
   throw new Error(`Archive did not contain expected executable "${expectedBinaryName}".`);
+}
+
+export function extractStandaloneArchiveToDir(
+  archiveBytes: Buffer,
+  destBundleDir: string,
+  expectedBinaryName: string,
+): string {
+  const parsed = parseArchiveEntries(archiveBytes);
+  const resolvedDest = path.resolve(destBundleDir);
+
+  if (!parsed.isTar && parsed.rawBinary) {
+    fs.mkdirSync(resolvedDest, { recursive: true });
+    const singleOut = path.join(resolvedDest, expectedBinaryName);
+    fs.writeFileSync(singleOut, parsed.rawBinary, { mode: 0o755 });
+    try {
+      fs.chmodSync(singleOut, 0o755);
+    } catch {
+      // Windows ignore chmod
+    }
+    return singleOut;
+  }
+
+  // Strip common top-level `kytin-certifier/` or `kytin-certifier.dist/` folder prefix if present
+  const stripTopPrefix = parsed.entries.every(
+    (e) =>
+      e.path.startsWith('kytin-certifier/') ||
+      e.path === 'kytin-certifier' ||
+      e.path.startsWith('kytin-certifier.dist/') ||
+      e.path === 'kytin-certifier.dist',
+  );
+
+  const stageDir = `${resolvedDest}.tmp-${process.pid}-${Date.now()}`;
+  fs.rmSync(stageDir, { recursive: true, force: true });
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  let locatedExe: string | null = null;
+  try {
+    for (const entry of parsed.entries) {
+      let rel = entry.path.replace(/\/+$/, '');
+      if (stripTopPrefix) {
+        const slashIdx = rel.indexOf('/');
+        if (slashIdx === -1) {
+          continue;
+        }
+        rel = rel.slice(slashIdx + 1);
+      }
+      if (!rel || rel.split('/').includes('..')) {
+        continue;
+      }
+      const targetAbs = path.resolve(stageDir, rel);
+      if (targetAbs !== stageDir && !targetAbs.startsWith(`${stageDir}${path.sep}`)) {
+        throw new Error(`Archive entry "${entry.path}" escaped target standalone directory.`);
+      }
+
+      if (entry.type === 'dir') {
+        fs.mkdirSync(targetAbs, { recursive: true });
+        continue;
+      }
+
+      fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
+      if (entry.type === 'symlink') {
+        if (!entry.linkName || path.isAbsolute(entry.linkName)) {
+          throw new Error(`Disallowed absolute symlink "${entry.linkName}" in engine archive.`);
+        }
+        const resolvedLink = path.resolve(path.dirname(targetAbs), entry.linkName);
+        if (resolvedLink !== stageDir && !resolvedLink.startsWith(`${stageDir}${path.sep}`)) {
+          throw new Error(`Archive symlink "${entry.path}" -> "${entry.linkName}" escaped bundle.`);
+        }
+        fs.symlinkSync(entry.linkName, targetAbs);
+        continue;
+      }
+
+      const mode = entry.mode & 0o111 ? 0o755 : 0o644;
+      fs.writeFileSync(targetAbs, entry.data, { mode });
+      try {
+        fs.chmodSync(targetAbs, mode);
+      } catch {
+        // Ignore on Windows
+      }
+
+      const base = path.basename(targetAbs);
+      if (
+        !locatedExe &&
+        (base === expectedBinaryName || base === 'kytin-certifier' || base === 'kytin-certifier.exe')
+      ) {
+        try {
+          fs.chmodSync(targetAbs, 0o755);
+        } catch {
+          // Ignore on Windows
+        }
+        locatedExe = targetAbs;
+      }
+    }
+
+    if (!locatedExe) {
+      throw new Error(`Standalone archive did not contain executable "${expectedBinaryName}".`);
+    }
+
+    const relExeFromStage = path.relative(stageDir, locatedExe);
+    fs.rmSync(resolvedDest, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(resolvedDest), { recursive: true });
+    fs.renameSync(stageDir, resolvedDest);
+    return path.join(resolvedDest, relExeFromStage);
+  } catch (err) {
+    fs.rmSync(stageDir, { recursive: true, force: true });
+    throw err;
+  }
 }
 
 export async function runEngineInstallCommand(
@@ -355,29 +578,53 @@ export async function runEngineInstallCommand(
       );
     }
 
-    const binaryBytes = extractBinaryFromArchiveBuffer(archiveBytes, target.binaryName);
-    fs.mkdirSync(installDir, { recursive: true });
-    const tmpDest = path.join(
-      os.tmpdir(),
-      `kytin-certifier-install-${process.pid}-${Date.now()}`,
-    );
-    fs.writeFileSync(tmpDest, binaryBytes, { mode: 0o755 });
-    try {
-      fs.chmodSync(tmpDest, 0o755);
-    } catch {
-      // Windows ignore chmod
-    }
-    fs.copyFileSync(tmpDest, destBinaryPath);
-    fs.rmSync(tmpDest, { force: true });
-    try {
-      fs.chmodSync(destBinaryPath, 0o755);
-    } catch {
-      // Windows ignore chmod
+    const parsedArchive = parseArchiveEntries(archiveBytes);
+    const isMultiFileStandalone =
+      parsedArchive.isTar &&
+      (parsedArchive.entries.length > 1 ||
+        parsedArchive.entries.some((e) => e.path.includes('/')));
+
+    let finalBinaryPath: string;
+    if (isMultiFileStandalone) {
+      const targetStandaloneDir = installDirFlag
+        ? path.resolve(io.cwd, installDirFlag)
+        : resolveManagedRuntimeStandaloneDir(io.platform, io.homedir, io.env);
+      finalBinaryPath = extractStandaloneArchiveToDir(
+        archiveBytes,
+        targetStandaloneDir,
+        target.binaryName,
+      );
+      // Remove any legacy `--onefile` binary under `runtime/bin/` so Tier 4 resolves `--standalone`
+      if (!installDirFlag && fs.existsSync(destBinaryPath)) {
+        fs.rmSync(destBinaryPath, { force: true });
+      }
+    } else {
+      const binaryBytes = extractBinaryFromArchiveBuffer(archiveBytes, target.binaryName);
+      fs.mkdirSync(installDir, { recursive: true });
+      const tmpDest = path.join(
+        os.tmpdir(),
+        `kytin-certifier-install-${process.pid}-${Date.now()}`,
+      );
+      fs.writeFileSync(tmpDest, binaryBytes, { mode: 0o755 });
+      try {
+        fs.chmodSync(tmpDest, 0o755);
+      } catch {
+        // Windows ignore chmod
+      }
+      fs.copyFileSync(tmpDest, destBinaryPath);
+      fs.rmSync(tmpDest, { force: true });
+      try {
+        fs.chmodSync(destBinaryPath, 0o755);
+      } catch {
+        // Windows ignore chmod
+      }
+      finalBinaryPath = destBinaryPath;
     }
 
     const report = {
       installed: true,
-      binaryPath: destBinaryPath,
+      binaryPath: finalBinaryPath,
+      layout: isMultiFileStandalone ? 'standalone' : 'single_binary',
       source: sourceDescription,
       target: target.targetSlug,
       sha256: actualSha256,
@@ -388,7 +635,7 @@ export async function runEngineInstallCommand(
       io.stdout(`${JSON.stringify(report, null, 2)}\n`);
     } else {
       io.stdout(
-        `${c.green('✓')} Installed ${c.bold(target.binaryName)} (${target.targetSlug}) -> ${destBinaryPath}\n` +
+        `${c.green('✓')} Installed ${c.bold(target.binaryName)} (${target.targetSlug}) -> ${finalBinaryPath}\n` +
           `  SHA-256: ${actualSha256}${expectedSha256 ? ' (verified)' : ''}\n`,
       );
     }
